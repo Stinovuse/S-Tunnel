@@ -207,7 +207,7 @@ function renderUpdate(u) {
   $('appVersion').textContent = `версия ${u.version}`;
   const btn = $('updBtn'); btn.disabled = false;
   const map = {
-    idle: ['Проверяется автоматически, когда туннель включён', 'Проверить'],
+    idle: ['Проверяется автоматически при любом подключении', 'Проверить'],
     checking: ['Проверяю…', null],
     latest: ['Установлена последняя версия', 'Проверить'],
     available: [`Доступна версия ${u.available}`, 'Скачать'],

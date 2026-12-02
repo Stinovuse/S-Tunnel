@@ -1,8 +1,9 @@
 'use strict';
 // Обновления из GitHub Releases (electron-updater).
-// Приватность: проверяем и скачиваем ТОЛЬКО когда туннель включён — GitHub видит IP прокси,
-// а не ваш реальный. При установке kill switch остаётся включённым, а новая версия
-// после запуска сама подключается снова — окна с реальным IP не возникает.
+// Проверка и скачивание работают при любом подключении: через туннель (GitHub видит IP прокси)
+// или при обычном интернете, когда туннель выключен. Если туннель был включён, при установке
+// kill switch остаётся включённым, а новая версия после запуска сама подключается снова —
+// окна с реальным IP не возникает. Если туннель был выключен — просто перезапуск без подключения.
 const { app } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -35,12 +36,16 @@ class Updater {
 
   canUseNetwork() {
     if (!autoUpdater || !app.isPackaged) { this.set({ state: 'error', error: 'Обновления работают только в установленной версии' }); return false; }
-    if (this.tunnel.state !== 'on') { this.set({ state: 'error', error: 'Подключитесь: обновления скачиваются только через прокси' }); return false; }
+    // Туннель оборвался / ошибка: kill switch держит интернет заблокированным — скачать нечем
+    if (['connecting', 'broken', 'error'].includes(this.tunnel.state)) {
+      this.set({ state: 'error', error: 'Сейчас нет интернета (туннель подключается или kill switch заблокировал сеть)' });
+      return false;
+    }
     return true;
   }
 
   async check({ silent = false } = {}) {
-    if (silent && (this.tunnel.state !== 'on' || !autoUpdater || !app.isPackaged)) return;
+    if (silent && (!['on', 'off'].includes(this.tunnel.state) || !autoUpdater || !app.isPackaged)) return;
     if (!silent && !this.canUseNetwork()) return;
     if (['checking', 'downloading', 'ready'].includes(this.status.state)) return;
     try { await autoUpdater.checkForUpdates(); } catch (e) { this.set({ state: 'error', error: shortErr(e) }); }
@@ -51,10 +56,13 @@ class Updater {
     try { await autoUpdater.downloadUpdate(); } catch (e) { this.set({ state: 'error', error: shortErr(e) }); }
   }
 
-  /** Установка: ядро стоп, kill switch НЕ снимаем, после перезапуска — автоподключение. */
+  /**
+   * Установка. Если туннель включён: ядро стоп, kill switch НЕ снимаем, после перезапуска —
+   * автоподключение. Если выключен — обычный перезапуск без подключения.
+   */
   install(onBeforeQuit) {
     if (this.status.state !== 'ready') return;
-    try { fs.writeFileSync(this.flagPath, '1'); } catch {}
+    if (this.tunnel.state !== 'off') { try { fs.writeFileSync(this.flagPath, '1'); } catch {} }
     onBeforeQuit();
     setImmediate(() => autoUpdater.quitAndInstall(true, true));
   }

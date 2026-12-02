@@ -389,6 +389,7 @@ ipcMain.handle('update-check', () => updater.check());
 ipcMain.handle('update-download', () => updater.download());
 ipcMain.handle('update-install', () => updater.install(() => {
   updating = true;
+  if (tunnel.state === 'off') { tunnel.log('Устанавливаю обновление…'); return; }
   tunnel.log('Устанавливаю обновление. Интернет заблокирован до переподключения — утечки нет.');
   tunnel.suspend();
 }));

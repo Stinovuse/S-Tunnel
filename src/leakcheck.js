@@ -116,37 +116,37 @@ async function runAll(real = {}, opts = {}) {
   try {
     const ip = await publicIPv4();
     const ok = !real.realIPv4 || ip !== real.realIPv4;
-    results.push({ name: 'Внешний IPv4', ok, detail: ok ? `сайты видят ${ip}` : `УТЕЧКА: виден реальный IP ${ip}` });
+    results.push({ key: 'ipv4', value: ip, name: 'Внешний IPv4', ok, detail: ok ? `сайты видят ${ip} (IP прокси)` : 'УТЕЧКА: сайты видят ваш реальный IP' });
   } catch (e) {
-    results.push({ name: 'Внешний IPv4', ok: false, detail: `нет соединения через прокси (${e.message})` });
+    results.push({ key: 'ipv4', name: 'Внешний IPv4', ok: false, detail: `прокси не отвечает — нет выхода в интернет через прокси (${e.message})` });
   }
 
   // 2. IPv6 — должен либо отсутствовать, либо не совпадать с реальным
   try {
     const ip6 = await publicIPv6();
     const ok = !real.realIPv6 || ip6 !== real.realIPv6;
-    results.push({ name: 'IPv6', ok, detail: ok ? `через прокси: ${ip6}` : `УТЕЧКА: виден реальный IPv6 ${ip6}` });
+    results.push({ key: 'ipv6', name: 'IPv6', ok, detail: ok ? `через прокси: ${ip6}` : 'УТЕЧКА: сайты видят ваш реальный IPv6' });
   } catch {
-    results.push({ name: 'IPv6', ok: true, detail: 'заблокирован (утечки нет)' });
+    results.push({ key: 'ipv6', name: 'IPv6', ok: true, detail: 'заблокирован (утечки нет)' });
   }
 
   // 3. DNS: кто резолвит наши запросы (Akamai возвращает IP резолвера)
   try {
     const r = await dns.promises.lookup(`whoami.akamai.net`, { family: 4 });
     const ok = !real.realIPv4 || r.address !== real.realIPv4;
-    results.push({ name: 'DNS', ok, detail: `запросы видит резолвер ${r.address} (DoH через прокси)` });
+    results.push({ key: 'dns', name: 'DNS', ok, detail: ok ? `запросы видит резолвер ${r.address} (DoH через прокси)` : 'УТЕЧКА: DNS-запросы идут с вашего реального IP' });
   } catch (e) {
-    results.push({ name: 'DNS', ok: false, detail: `DNS не работает (${e.code || e.message})` });
+    results.push({ key: 'dns', name: 'DNS', ok: false, detail: `DNS не работает (${e.code || e.message})` });
   }
 
   // 4. UDP (STUN): видимый снаружи IP для UDP-трафика
   try {
     const uip = await udpPublicIp();
     const ok = !real.realIPv4 || uip !== real.realIPv4;
-    results.push({ name: 'UDP (звонки, игры, QUIC)', ok,
-      detail: ok ? `работает через прокси, виден ${uip}` : `УТЕЧКА: UDP показывает реальный IP ${uip}` });
+    results.push({ key: 'udp', name: 'UDP (звонки, игры, QUIC)', ok,
+      detail: ok ? `работает через прокси, виден ${uip}` : 'УТЕЧКА: UDP показывает ваш реальный IP' });
   } catch {
-    results.push({ name: 'UDP (звонки, игры, QUIC)', ok: true,
+    results.push({ key: 'udp', name: 'UDP (звонки, игры, QUIC)', ok: true,
       detail: opts.udpExpected
         ? 'не работает: сервер SOCKS5 не пропускает UDP (утечки нет, но звонки/игры работать не будут)'
         : 'заблокирован — HTTP(S)-прокси не передаёт UDP (утечки нет)' });
@@ -157,20 +157,20 @@ async function runAll(real = {}, opts = {}) {
   for (const a of phys) {
     const tcpLeak = await tryDirectTcp(a.address, a.family);
     results.push({
-      name: `Обход туннеля TCP (${a.iface}, ${a.address})`,
+      key: 'bypass', name: `Обход туннеля TCP (${a.iface}, ${a.family})`,
       ok: !tcpLeak,
       detail: tcpLeak ? 'УТЕЧКА: прямое соединение прошло' : 'заблокировано',
     });
     if (a.family === 'IPv4') {
       const udpLeak = await tryDirectUdpDns(a.address);
       results.push({
-        name: `Обход туннеля UDP/DNS (${a.iface})`,
+        key: 'bypass', name: `Обход туннеля UDP/DNS (${a.iface})`,
         ok: !udpLeak,
         detail: udpLeak ? 'УТЕЧКА: прямой DNS-запрос прошёл' : 'заблокировано',
       });
     }
   }
-  if (!phys.length) results.push({ name: 'Обход туннеля', ok: true, detail: 'физические адаптеры не найдены' });
+  if (!phys.length) results.push({ key: 'bypass', name: 'Обход туннеля', ok: true, detail: 'физические адаптеры не найдены' });
 
   // 6. Соединения, открытые ДО подключения и всё ещё идущие мимо туннеля
   if (opts.proxyIp) {
@@ -179,12 +179,12 @@ async function runAll(real = {}, opts = {}) {
       const list = await fw.listDirectConnections({ phys: phys.map((a) => a.address), proxyIp: opts.proxyIp, allowLan: !!opts.allowLan });
       const procs = [...new Set(list.map((c) => c.proc || '?'))];
       results.push({
-        name: 'Старые соединения мимо туннеля',
+        key: 'oldconn', name: 'Старые соединения мимо туннеля',
         ok: list.length === 0,
         detail: list.length === 0 ? 'нет' : `УТЕЧКА: ${list.length} шт. (${procs.join(', ')}) — перезапустите эти программы`,
       });
     } catch (e) {
-      results.push({ name: 'Старые соединения мимо туннеля', ok: true, detail: `проверка недоступна (${e.message})` });
+      results.push({ key: 'oldconn', name: 'Старые соединения мимо туннеля', ok: true, detail: `проверка недоступна (${e.message})` });
     }
   }
 

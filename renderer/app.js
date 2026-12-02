@@ -37,11 +37,13 @@ function renderState(st) {
   const [text, cls, btn] = STATE[st.state] || [st.state, 'warn', 'Отключить'];
   $('stateText').textContent = text;
   $('dot').className = `dot ${cls}`;
+  $('checkedAt').textContent = st.state === 'on' && st.leakCheckedAt
+    ? `· проверено в ${new Date(st.leakCheckedAt).toLocaleTimeString()}, повтор каждые 30 с` : '';
+  api.health().then(renderHealth).catch(() => {});
   $('toggle').textContent = btn;
   $('toggle').disabled = st.state === 'connecting';
   const b = $('banner');
   if (st.lastError) { b.textContent = st.lastError; b.classList.remove('hidden'); } else b.classList.add('hidden');
-  $('realIp').textContent = st.realIPv4 ? `Ваш реальный IP (до подключения): ${st.realIPv4}` : '';
   const ul = $('results'); ul.innerHTML = '';
   for (const r of st.leakResults || []) {
     const li = document.createElement('li');
@@ -227,6 +229,17 @@ api.onUpdate(renderUpdate);
 $('emergency').onclick = () => api.openEmergency();
 
 api.onState(renderState);
+function renderHealth(h) {
+  const b = $('healthBanner');
+  if (current === 'on' && h && !h.ok && h.problems.length) {
+    b.textContent = '';
+    const t = document.createElement('b'); t.textContent = 'Проблема с защитой — приложения «Только через S Tunnel» отключены от интернета:';
+    const ul = document.createElement('ul');
+    for (const p of h.problems) { const li = document.createElement('li'); li.textContent = p; ul.append(li); }
+    b.append(t, ul); b.classList.remove('hidden');
+  } else b.classList.add('hidden');
+}
+api.onHealth(renderHealth);
 api.onLog(addLog);
 api.onToast(toast);
 

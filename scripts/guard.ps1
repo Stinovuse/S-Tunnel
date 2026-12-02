@@ -6,6 +6,8 @@
 #    брандмауэра Block для любого исходящего трафика, КРОМЕ трафика с адреса туннеля.
 #    Туннель включён -> программа работает через прокси; выключен -> сети нет.
 #    Правило не переключается, поэтому окон с реальным IP нет вообще.
+# 3. Читает health.json от S Tunnel: если любая проверка не пройдена или S Tunnel не обновлял
+#    файл дольше минуты — включает ПОЛНУЮ блокировку этих приложений и закрывает их.
 # 2. Следит за запуском процессов: программа из выбранных приложений без туннеля
 #    сразу закрывается; для нового .exe (после обновления) тут же добавляется правило.
 
@@ -15,6 +17,9 @@ $ProgressPreference = 'SilentlyContinue'
 $Dir      = Join-Path $env:ProgramData 'STunnel'
 $AppsFile = Join-Path $Dir 'apps.json'
 $LogFile  = Join-Path $Dir 'guard-events.log'
+$HealthFile = Join-Path $Dir 'health.json'   # пишет S Tunnel каждые 15 с: все ли проверки пройдены
+$LockGroup = 'STunnelLock'                     # полная блокировка выбранных приложений при проблеме
+$StaleSeconds = 60
 $Group    = 'STunnelOnly'
 $OldGroup = 'STunnelApps'
 $TunName  = 'STunnel'
@@ -104,6 +109,44 @@ function Sync-Rules($t) {
   Enable-NetFirewallRule -Group $Group -ErrorAction SilentlyContinue
 }
 
+# Проверки S Tunnel пройдены и файл свежий? Нет файла / устарел / проблема -> $false
+function Test-Healthy {
+  try {
+    $h = Get-Content -Raw -LiteralPath $HealthFile -ErrorAction Stop | ConvertFrom-Json
+    $age = ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - [int64]$h.at) / 1000
+    return ($h.ok -eq $true -and $age -ge -30 -and $age -le $StaleSeconds)
+  } catch { return $false }
+}
+
+function Get-HealthReason {
+  try {
+    $h = Get-Content -Raw -LiteralPath $HealthFile -ErrorAction Stop | ConvertFrom-Json
+    $age = ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - [int64]$h.at) / 1000
+    if ($age -gt $StaleSeconds) { return 'S Tunnel не отвечает (проверки не обновлялись)' }
+    return (@($h.problems) -join '; ')
+  } catch { return 'нет данных проверок S Tunnel' }
+}
+
+# Правила полной блокировки (без исключения для туннеля): включаются только при проблеме
+function New-LockRule([string]$path, [bool]$enabled) {
+  New-NetFirewallRule -DisplayName ('S Tunnel: проблема с защитой — ' + [IO.Path]::GetFileName($path)) `
+    -Group $LockGroup -Direction Outbound -Action Block -Program $path `
+    -Enabled ($(if ($enabled) { 'True' } else { 'False' })) -ErrorAction SilentlyContinue | Out-Null
+}
+
+function Sync-LockRules($t, [bool]$enabled) {
+  $have = @{}
+  foreach ($f in @(Get-NetFirewallRule -Group $LockGroup -ErrorAction SilentlyContinue | Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue)) {
+    $k = ([string]$f.Program).ToLower()
+    if (-not $k -or -not $t.exes.ContainsKey($k) -or $have.ContainsKey($k)) {
+      Remove-NetFirewallRule -Name $f.InstanceID -ErrorAction SilentlyContinue
+    } else { $have[$k] = $true }
+  }
+  foreach ($k in @($t.exes.Keys)) { if (-not $have.ContainsKey($k)) { New-LockRule $t.exes[$k] $enabled } }
+  if ($enabled) { Enable-NetFirewallRule -Group $LockGroup -ErrorAction SilentlyContinue }
+  else { Disable-NetFirewallRule -Group $LockGroup -ErrorAction SilentlyContinue }
+}
+
 function Test-Guarded($t, [string]$path) {
   $l = $path.ToLower()
   if ($t.exes.ContainsKey($l)) { return $true }
@@ -134,6 +177,7 @@ $stamp = -1
 $lastScan = [datetime]::MinValue
 $downSince = Get-Date   # при старте туннеля ещё нет — через 5 секунд закроем выбранные приложения
 $swept = $false
+$locked = $null
 
 while ($true) {
   try {
@@ -143,12 +187,29 @@ while ($true) {
       $stamp = $s
       $t = Get-Targets
       Sync-Rules $t
+      Sync-LockRules $t ([bool]$locked)
       $lastScan = Get-Date
     }
 
     # Туннель пропал больше чем на 5 секунд -> закрываем выбранные приложения.
     # Короткие перерывы (перезапуск ядра) не трогаем: сеть у них всё равно заблокирована правилом.
     $up = Test-TunnelUp
+
+    # Туннель есть, но проверки S Tunnel не пройдены (или S Tunnel завис) -> полная блокировка
+    $healthy = Test-Healthy
+    $nowLocked = $up -and -not $healthy
+    if ($nowLocked -ne $locked) {
+      if ($nowLocked) {
+        Enable-NetFirewallRule -Group $LockGroup -ErrorAction SilentlyContinue
+        Log 'locked' (Get-HealthReason)
+        Stop-Guarded $t
+      } else {
+        Disable-NetFirewallRule -Group $LockGroup -ErrorAction SilentlyContinue
+        if ($null -ne $locked) { Log 'unlocked' '' }
+      }
+      $locked = $nowLocked
+    }
+
     if ($up) { $downSince = $null; $swept = $false }
     elseif (-not $swept) {
       if (-not $downSince) { $downSince = Get-Date }
@@ -162,14 +223,14 @@ while ($true) {
       if ($t.exes.Count -or $t.dirs.Count -or $t.rx.Count) {
         $p = Get-CimInstance Win32_Process -Filter "ProcessId=$procId" -ErrorAction SilentlyContinue
         if ($p -and $p.ExecutablePath -and (Test-Guarded $t $p.ExecutablePath)) {
-          if (-not (Test-TunnelUp)) {
+          if (-not ((Test-TunnelUp) -and (Test-Healthy))) {
             Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
             Log 'closed' $p.ExecutablePath
           }
           $k = $p.ExecutablePath.ToLower()
           if (-not $t.exes.ContainsKey($k)) {      # новый .exe (обновление) — сразу правило
             Add-Exe $t $p.ExecutablePath
-            if ($t.exes.ContainsKey($k)) { New-Rule $p.ExecutablePath; Log 'rule' $p.ExecutablePath }
+            if ($t.exes.ContainsKey($k)) { New-Rule $p.ExecutablePath; New-LockRule $p.ExecutablePath ([bool]$locked); Log 'rule' $p.ExecutablePath }
           }
         }
       }

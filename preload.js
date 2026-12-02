@@ -20,6 +20,8 @@ contextBridge.exposeInMainWorld('stunnel', {
   appsRemove: (which, p) => ipcRenderer.invoke('apps-remove', which, p),
   openEmergency: () => ipcRenderer.invoke('open-emergency'),
   onState: (cb) => ipcRenderer.on('state', (_e, d) => cb(d)),
+  health: () => ipcRenderer.invoke('health'),
+  onHealth: (cb) => ipcRenderer.on('health', (_e, d) => cb(d)),
   onLog: (cb) => ipcRenderer.on('log', (_e, d) => cb(d)),
   onToast: (cb) => ipcRenderer.on('toast', (_e, d) => cb(d)),
 });

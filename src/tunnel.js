@@ -51,8 +51,8 @@ class Tunnel extends EventEmitter {
     return {
       state: this.state,
       lastError: this.lastError,
-      realIPv4: this.real.realIPv4 || '',
       leakResults: this.leakResults,
+      leakCheckedAt: this.leakCheckedAt || 0,
     };
   }
 
@@ -110,11 +110,12 @@ class Tunnel extends EventEmitter {
       await this.startCore();
       this.proxyIp = proxyIp;
       await this.resetOldConnections();
-      this.setState('on');
+      // Часовой пояс прокси ставим ДО статуса «включено»: приложения «Только через S Tunnel»
+      // получат сеть только после того, как монитор проверит ВСЕ пункты (src/health.js)
       if (this.afterConnect) {
         try { await this.afterConnect(); } catch (e) { this.log(`После подключения: ${e.message}`); }
       }
-      await this.runLeakTest();
+      this.setState('on');
     } catch (e) {
       this.log(`Ошибка: ${e.message}`);
       this.killCore();
@@ -200,19 +201,31 @@ class Tunnel extends EventEmitter {
     } catch (e) { this.log(`Не удалось сбросить старые соединения: ${e.message}`); }
   }
 
-  async runLeakTest() {
-    this.log('Проверяю утечки…');
-    this.leakResults = await leak.runAll(this.real, {
+  /**
+   * Полная проверка всех пунктов. quiet: писать в журнал только изменения
+   * (её каждые 30 секунд запускает монитор src/health.js).
+   */
+  async runLeakTest({ quiet = false, publish = true } = {}) {
+    if (!quiet) this.log('Проверяю утечки…');
+    const results = await leak.runAll(this.real, {
       udpExpected: supportsUdp(this.settings?.protocol),
       proxyIp: this.proxyIp,
       allowLan: this.settings?.allowLan,
     });
     if (this.extraChecks) {
-      try { this.leakResults.push(...(await this.extraChecks())); } catch {}
+      try { results.push(...(await this.extraChecks())); } catch {}
     }
-    for (const r of this.leakResults) this.log(`${r.ok ? '✔' : '✖'} ${r.name}: ${r.detail}`);
-    this.emit('state', this.snapshot());
-    return this.leakResults;
+    const prev = new Map((this.leakResults || []).map((r) => [r.name, r]));
+    for (const r of results) {
+      const old = prev.get(r.name);
+      if (!quiet || !old || old.ok !== r.ok) this.log(`${r.ok ? '✔' : '✖'} ${r.name}: ${r.detail}`);
+    }
+    if (publish) {
+      this.leakResults = results;
+      this.leakCheckedAt = Date.now();
+      this.emit('state', this.snapshot());
+    }
+    return results;
   }
 
   /** Остановить ядро, но оставить kill switch (используется при установке обновления). */

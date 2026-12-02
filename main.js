@@ -7,6 +7,7 @@ const { PROTOCOLS } = require('./src/core-config');
 const firewall = require('./src/firewall');
 const tz = require('./src/timezone');
 const { Updater } = require('./src/updater');
+const { HealthMonitor } = require('./src/health');
 const { AppGuard } = require('./src/appguard');
 const { validateAppPath, validateAppDir, validatePfn, lc } = require('./src/appscan');
 
@@ -83,14 +84,14 @@ const guard = new AppGuard({
   log: (l) => tunnel.log(l),
   getApps: () => loadSettings().guardedApps,
   onBlocked: (a) => {
-    tunnel.log(`Закрыто приложение ${a.name}: туннель не подключён`);
+    tunnel.log(`Закрыто приложение ${a.name}: туннель не подключён или проверка защиты не пройдена`);
     const now = Date.now();
     if (now - (lastNotified.get(a.path) || 0) < 5000) return;
     lastNotified.set(a.path, now);
     if (Notification.isSupported()) {
       const n = new Notification({
         title: `${a.name} закрыт`,
-        body: 'Это приложение работает только через S Tunnel. Нажмите, чтобы подключиться.',
+        body: 'Это приложение работает только через S Tunnel, когда все проверки защиты пройдены. Нажмите, чтобы открыть S Tunnel.',
         icon: path.join(__dirname, 'assets', 'icon.png'),
       });
       n.on('click', () => { showWindow(); doConnect(); });
@@ -116,18 +117,18 @@ tunnel.afterRestore = async () => { await tz.restore(); if (tzInfo && !tzInfo.er
 tunnel.extraChecks = async () => {
   const s0 = loadSettings();
   const excl = s0.excludedApps.length
-    ? [{ name: 'Исключения', ok: true, detail: `напрямую, с вашим IP: ${s0.excludedApps.map((x) => x.name).join(', ')}` }]
+    ? [{ key: 'excl', name: 'Исключения', ok: true, detail: `напрямую, мимо прокси: ${s0.excludedApps.map((x) => x.name).join(', ')}` }]
     : [];
   return [...excl, ...(await tzCheck())];
 };
 async function tzCheck() {
   if (!loadSettings().syncTimezone) return [];
   if (!tzInfo || tzInfo.error) {
-    return [{ name: 'Часовой пояс', ok: false, detail: `не совпадает с прокси: ${tzInfo?.error || 'не определён'}` }];
+    return [{ key: 'tz', name: 'Часовой пояс', ok: false, detail: `не совпадает с прокси: ${tzInfo?.error || 'не определён'}` }];
   }
   const cur = await tz.currentWindowsZone().catch(() => '');
   const ok = cur === tzInfo.win;
-  return [{ name: 'Часовой пояс', ok, detail: ok ? `${tzInfo.iana}${tzInfo.place ? ` — ${tzInfo.place}` : ''}, как у прокси` : `в Windows ${cur}, а у прокси ${tzInfo.win}` }];
+  return [{ key: 'tz', name: 'Часовой пояс', ok, detail: ok ? `${tzInfo.iana}${tzInfo.place ? ` — ${tzInfo.place}` : ''}, как у прокси` : `в Windows ${cur}, а у прокси ${tzInfo.win}` }];
 };
 
 tunnel.on('log', (line) => {
@@ -136,6 +137,40 @@ tunnel.on('log', (line) => {
   send('log', l);
 });
 tunnel.on('state', (st) => { send('state', st); updateTray(st.state); });
+
+// ---- Постоянный контроль: все пункты проверки каждые 30 с ----
+const health = new HealthMonitor({
+  tunnel,
+  getSettings: loadSettings,
+  getTz: () => tzInfo,
+  reapplyTz: async (why) => { tunnel.log(`Часовой пояс: ${why} — ставлю заново`); tzInfo = null; await applyProxyTimezone(); },
+});
+let healthAlerted = false;
+health.on('change', ({ ok, problems, notify }) => {
+  send('health', health.snapshot());
+  updateTray();
+  if (!ok && notify && tunnel.state !== 'off') {
+    healthAlerted = true;
+    for (const p of problems) tunnel.log(`ПРОБЛЕМА: ${p}`);
+    if (loadSettings().guardedApps.length) tunnel.log('Приложения «Только через S Tunnel» отключены от интернета до устранения проблемы');
+    if (Notification.isSupported()) {
+      const guarded = loadSettings().guardedApps.length;
+      const n = new Notification({
+        title: 'S Tunnel: проблема с защитой',
+        body: problems.slice(0, 3).join('\n') + (guarded ? '\nПриложения «Только через S Tunnel» отключены от интернета.' : ''),
+        icon: path.join(__dirname, 'assets', 'icon.png'),
+      });
+      n.on('click', showWindow);
+      n.show();
+    }
+  } else if (ok && healthAlerted) {
+    healthAlerted = false;
+    tunnel.log('Все проверки снова пройдены');
+    if (Notification.isSupported()) {
+      new Notification({ title: 'S Tunnel: всё снова в порядке', body: 'Все проверки пройдены. Приложения «Только через S Tunnel» снова работают.', icon: path.join(__dirname, 'assets', 'icon.png') }).show();
+    }
+  }
+});
 tunnel.on('resolved', (ip) => { const s = loadSettings(); s.cachedIp = ip; saveSettings(s); });
 
 const STATE_TEXT = {
@@ -144,16 +179,18 @@ const STATE_TEXT = {
 };
 
 function trayIcon(state) {
-  const name = state === 'on' ? 'tray-on.png' : (state === 'off' ? 'tray-off.png' : 'tray-warn.png');
+  const healthy = typeof health === 'undefined' || health.snapshot().ok;
+  const name = state === 'on' ? (healthy ? 'tray-on.png' : 'tray-warn.png') : (state === 'off' ? 'tray-off.png' : 'tray-warn.png');
   return nativeImage.createFromPath(path.join(__dirname, 'assets', name));
 }
 
 function updateTray(state = tunnel.state) {
   if (!tray) return;
   tray.setImage(trayIcon(state));
-  tray.setToolTip(`S Tunnel — ${STATE_TEXT[state] || state}`);
+  const label = state === 'on' && !health.snapshot().ok ? 'Проблема с защитой — см. окно' : (STATE_TEXT[state] || state);
+  tray.setToolTip(`S Tunnel — ${label}`);
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: `Статус: ${STATE_TEXT[state] || state}`, enabled: false },
+    { label: `Статус: ${label}`, enabled: false },
     { type: 'separator' },
     { label: 'Открыть', click: showWindow },
     { label: 'Подключить', enabled: state !== 'on' && state !== 'connecting', click: () => doConnect() },
@@ -347,7 +384,8 @@ ipcMain.handle('apps-remove', async (_e, which, p) => {
 
 ipcMain.handle('connect', () => doConnect());
 ipcMain.handle('disconnect', () => doDisconnect());
-ipcMain.handle('leak-test', () => tunnel.state === 'on' ? tunnel.runLeakTest() : []);
+ipcMain.handle('leak-test', () => tunnel.state === 'on' ? health.check() : []);
+ipcMain.handle('health', () => health.snapshot());
 ipcMain.handle('update-check', () => updater.check());
 ipcMain.handle('update-download', () => updater.download());
 ipcMain.handle('update-install', () => updater.install(() => {
@@ -371,6 +409,7 @@ app.whenReady().then(async () => {
   }
   const s = loadSettings();
   guard.start().catch((e) => tunnel.log(`Фоновая защита приложений: ${e.message}`));
+  health.start();
   const afterUpdate = updater.consumeReconnectFlag();
   if (afterUpdate) tunnel.log(`Обновлено до версии ${app.getVersion()}. Переподключаюсь…`);
   if ((s.autoConnect || afterUpdate) && s.host) doConnect();

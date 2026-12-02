@@ -13,6 +13,29 @@ const leak = require('./leakcheck');
 
 const MAX_RESTARTS = 5;
 
+// Отпечатки реальных IP: сам адрес НЕ хранится — только SHA-256 с солью, по которым
+// можно проверить «это ваш IP?», но нельзя узнать сам адрес. Нужны, чтобы проверки
+// работали и после перезапуска S Tunnel при включённом kill switch (когда замерить нельзя).
+const crypto = require('crypto');
+class RealIpPrints {
+  constructor(file) {
+    this.file = file;
+    try { this.data = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { this.data = null; }
+    if (!this.data || typeof this.data.salt !== 'string' || !Array.isArray(this.data.prints)) {
+      this.data = { salt: crypto.randomBytes(16).toString('hex'), prints: [] };
+    }
+  }
+  hash(ip) { return crypto.createHash('sha256').update(this.data.salt + '|' + String(ip).toLowerCase()).digest('hex'); }
+  add(ip) {
+    if (!ip) return;
+    const h = this.hash(ip);
+    this.data.prints = [h, ...this.data.prints.filter((x) => x !== h)].slice(0, 20); // последние 20 адресов
+    try { fs.writeFileSync(this.file, JSON.stringify(this.data)); } catch {}
+  }
+  has(ip) { return !!ip && this.data.prints.includes(this.hash(ip)); }
+  get known() { return this.data.prints.length > 0; }
+}
+
 class Tunnel extends EventEmitter {
   constructor({ corePath, workDir }) {
     super();
@@ -33,6 +56,7 @@ class Tunnel extends EventEmitter {
     this.leakResults = [];
     fs.mkdirSync(workDir, { recursive: true });
     this.cfgPath = path.join(workDir, 'config.json');
+    this.prints = new RealIpPrints(path.join(workDir, '..', 'real-ip-prints.json'));
     this.wipeConfig(); // остаток после аварийного завершения
   }
 
@@ -98,12 +122,15 @@ class Tunnel extends EventEmitter {
           realIPv4: r4.status === 'fulfilled' ? r4.value : undefined,
           realIPv6: r6.status === 'fulfilled' ? r6.value : undefined,
         };
+        this.prints.add(this.real.realIPv4);
+        this.prints.add(this.real.realIPv6);
       }
 
       this.log('Включаю kill switch (Windows Firewall)…');
       // правила брандмауэра и очистка старых адресов туннеля — одновременно
       const cleanup = firewall.cleanupTunAddresses();
-      await firewall.enable({ corePath: this.corePath, proxyIp, proxyPort: settings.port, allowLan: settings.allowLan, udp: supportsUdp(settings.protocol), direct: (settings.excludedApps || []).length > 0 });
+      this.fwParams = { corePath: this.corePath, proxyIp, proxyPort: settings.port, allowLan: settings.allowLan, udp: supportsUdp(settings.protocol), direct: (settings.excludedApps || []).length > 0 };
+      await firewall.enable(this.fwParams);
 
       const cfg = buildConfig({
         proxyIp, port: settings.port, protocol: settings.protocol, sni: net.isIP(settings.host) ? '' : settings.host,
@@ -199,6 +226,13 @@ class Tunnel extends EventEmitter {
     if (this.proc) { try { this.proc.kill(); } catch {} this.proc = null; }
   }
 
+  /** Восстановить правила kill switch (если их кто-то изменил или выключил брандмауэр). */
+  async repairKillSwitch() {
+    if (!this.fwParams || this.state !== 'on') return;
+    this.log('Kill switch повреждён — восстанавливаю правила брандмауэра…');
+    await firewall.enable(this.fwParams);
+  }
+
   /** Закрыть соединения, открытые до туннеля (они шли бы мимо него с реальным IP). */
   async resetOldConnections() {
     try {
@@ -215,6 +249,8 @@ class Tunnel extends EventEmitter {
   async runLeakTest({ quiet = false, publish = true } = {}) {
     if (!quiet) this.log('Проверяю утечки…');
     const results = await leak.runAll(this.real, {
+      isRealIp: (ip) => this.prints.has(ip),
+      realKnown: this.prints.known,
       udpExpected: supportsUdp(this.settings?.protocol),
       proxyIp: this.proxyIp,
       allowLan: this.settings?.allowLan,

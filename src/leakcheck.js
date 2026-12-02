@@ -5,6 +5,8 @@ const net = require('net');
 const dgram = require('dgram');
 const dns = require('dns');
 const { TUN_V4, TUN_V6 } = require('./core-config');
+// DNS-сервер, который Windows видит на адаптере туннеля (следующий адрес после TUN_V4)
+const TUN_DNS = TUN_V4.replace(/\.(\d+)$/, (m, d) => `.${+d + 1}`);
 
 async function getText(url, ms = 8000) {
   const r = await fetch(url, { signal: AbortSignal.timeout(ms), cache: 'no-store' });
@@ -18,10 +20,44 @@ function hasGlobalIPv6() {
     /^[23]/.test(a.address)); // 2000::/3 — глобальные адреса
 }
 
-async function publicIPv4(ms = 6000) { return getText('https://api.ipify.org', ms); }
+const IPV4_RE = /^\d{1,3}(\.\d{1,3}){3}$/;
+const IPV6_RE = /^[0-9a-f:]+$/i;
+
+/** Cloudflare trace по IP-адресу: не зависит от DNS, отвечает «ip=<адрес, с которого пришёл запрос>». */
+async function cfTrace(host, ms) {
+  const t = await getText(`https://${host}/cdn-cgi/trace`, ms);
+  const m = /^ip=(.+)$/m.exec(t);
+  if (!m) throw new Error('нет ip в ответе');
+  return m[1].trim();
+}
+
+/**
+ * Внешний IPv4 — несколько независимых источников одновременно, берётся первый ответ.
+ * Ошибка только если не ответил НИ ОДИН (значит, нет выхода в интернет через прокси).
+ */
+async function publicIPv4(ms = 6000) {
+  const check = (p) => p.then((ip) => { if (!IPV4_RE.test(ip)) throw new Error('не IPv4'); return ip; });
+  try {
+    return await Promise.any([
+      check(cfTrace('1.1.1.1', ms)),          // без DNS
+      check(cfTrace('1.0.0.1', ms)),          // без DNS, второй адрес
+      check(getText('https://api.ipify.org', ms)),
+      check(getText('https://ipv4.icanhazip.com', ms)),
+    ]);
+  } catch (e) {
+    throw new Error((e.errors && e.errors[0] && e.errors[0].message) || e.message);
+  }
+}
+
+/**
+ * Внешний IPv6 — запрос по IPv6-адресу напрямую (без DNS: DNS туннеля отдаёт только IPv4,
+ * поэтому проверка по имени сайта не увидела бы утечку IPv6).
+ */
 async function publicIPv6(ms = 3000) {
   if (!hasGlobalIPv6()) throw new Error('IPv6 нет');
-  return getText('https://api6.ipify.org', ms);
+  const ip = await cfTrace('[2606:4700:4700::1111]', ms);
+  if (!IPV6_RE.test(ip) || !ip.includes(':')) throw new Error('не IPv6');
+  return ip;
 }
 
 /** Адреса физических адаптеров (всё, кроме loopback, link-local и самого TUN). */
@@ -33,10 +69,32 @@ function physicalAddresses() {
       if (a.address === TUN_V4 || a.address === TUN_V6) continue;
       if (a.family === 'IPv6' && a.address.toLowerCase().startsWith('fe80')) continue;
       if (a.address.startsWith('169.254.')) continue;
-      res.push({ iface: name, address: a.address, family: a.family });
+      res.push({ iface: name, address: a.address, family: a.family, cidr: a.cidr });
     }
   }
   return res;
+}
+
+function ip4ToInt(ip) { return ip.split('.').reduce((n, o) => ((n << 8) | (+o & 255)) >>> 0, 0); }
+function inCidr4(ip, cidr) {
+  if (!cidr || !IPV4_RE.test(ip)) return false;
+  const [base, bits] = cidr.split('/');
+  const mask = +bits === 0 ? 0 : (~0 << (32 - +bits)) >>> 0;
+  return (ip4ToInt(ip) & mask) === (ip4ToInt(base) & mask);
+}
+
+/** DNS-серверы Windows, находящиеся в локальной сети (роутер и т.п.), с адресом адаптера для них. */
+function lanDnsServers(phys) {
+  let servers = [];
+  try { servers = dns.getServers(); } catch {}
+  const out = [];
+  for (const srv of servers) {
+    const ip = srv.replace(/^\[|\](:\d+)?$/g, '').replace(/:\d+$/, '');
+    if (!IPV4_RE.test(ip) || ip === TUN_DNS || ip.startsWith('127.')) continue;
+    const via = phys.find((a) => a.family === 'IPv4' && inCidr4(ip, a.cidr));
+    if (via && !out.some((o) => o.server === ip)) out.push({ server: ip, via });
+  }
+  return out;
 }
 
 /** Пытаемся выйти в интернет напрямую с адреса физического адаптера. Должно НЕ получиться. */
@@ -51,8 +109,8 @@ function tryDirectTcp(localAddress, family) {
   });
 }
 
-function tryDirectUdpDns(localAddress) {
-  // Простой DNS-запрос A example.com на 1.1.1.1:53 с физического адреса
+function tryDirectUdpDns(localAddress, server = '1.1.1.1') {
+  // Простой DNS-запрос A example.com на server:53 с физического адреса
   const query = Buffer.from('abcd01000001000000000000076578616d706c6503636f6d0000010001', 'hex');
   return new Promise((resolve) => {
     const sock = dgram.createSocket('udp4');
@@ -61,7 +119,7 @@ function tryDirectUdpDns(localAddress) {
     sock.on('error', () => done(false));
     sock.on('message', () => done(true));
     sock.bind(0, localAddress, () => {
-      sock.send(query, 53, '1.1.1.1', (e) => { if (e) done(false); });
+      sock.send(query, 53, server, (e) => { if (e) done(false); });
     });
     setTimeout(() => done(false), 2000);
   });
@@ -117,17 +175,24 @@ async function udpPublicIp() {
 async function runAll(real = {}, opts = {}) {
   // Все проверки выполняются ОДНОВРЕМЕННО — полная проверка занимает несколько секунд.
   const phys = physicalAddresses();
+  // «Это ваш реальный IP?» — по адресам, измеренным до подключения, и по сохранённым
+  // отпечаткам (хэшам) прошлых замеров, чтобы сравнение работало и после перезапуска.
+  const isReal = (ip) => !!ip && (ip === real.realIPv4 || ip === real.realIPv6 || (opts.isRealIp ? opts.isRealIp(ip) : false));
+  const realKnown = !!(real.realIPv4 || opts.realKnown);
   const withTimeout = (p, ms, msg) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(msg)), ms))]);
 
-  const pIPv4 = publicIPv4().then((ip) => {
-    const ok = !real.realIPv4 || ip !== real.realIPv4;
-    return { key: 'ipv4', value: ip, name: 'Внешний IPv4', ok, detail: ok ? `сайты видят ${ip} (IP прокси)` : 'УТЕЧКА: сайты видят ваш реальный IP' };
+  const pIPv4 = module.exports.publicIPv4().then((ip) => {
+    const ok = !isReal(ip);
+    return { key: 'ipv4', value: ip, name: 'Внешний IPv4', ok,
+      detail: !ok ? 'УТЕЧКА: сайты видят ваш реальный IP'
+        : `сайты видят ${ip}${realKnown ? ' (IP прокси, не ваш)' : ' (сравнить с вашим IP пока не с чем)'}` };
   }, (e) => ({ key: 'ipv4', name: 'Внешний IPv4', ok: false, detail: `прокси не отвечает — нет выхода в интернет через прокси (${e.message})` }));
 
-  const pIPv6 = publicIPv6().then((ip6) => {
-    const ok = !real.realIPv6 || ip6 !== real.realIPv6;
+  const pIPv6 = module.exports.publicIPv6().then((ip6) => {
+    const ok = !isReal(ip6);
     return { key: 'ipv6', name: 'IPv6', ok, detail: ok ? `через прокси: ${ip6}` : 'УТЕЧКА: сайты видят ваш реальный IPv6' };
-  }, () => ({ key: 'ipv6', name: 'IPv6', ok: true, detail: 'заблокирован (утечки нет)' }));
+  }, (e) => ({ key: 'ipv6', name: 'IPv6', ok: true,
+    detail: e.message === 'IPv6 нет' ? 'на компьютере нет IPv6 (утечки нет)' : 'заблокирован (утечки нет)' }));
 
   // DNS: 1) кто резолвит (whoami.akamai.net возвращает IP резолвера) — для поиска утечки;
   //      2) если этот служебный домен не ответил — работает ли DNS вообще (несколько обычных доменов).
@@ -139,7 +204,7 @@ async function runAll(real = {}, opts = {}) {
       try { who = await lookup4('whoami.akamai.net'); } catch (e) { err = e; }
     }
     if (who) {
-      const ok = !real.realIPv4 || who.address !== real.realIPv4;
+      const ok = !isReal(who.address);
       return { key: 'dns', name: 'DNS', ok, detail: ok ? `запросы видит резолвер ${who.address} (DoH через прокси)` : 'УТЕЧКА: DNS-запросы идут с вашего реального IP' };
     }
     const any = await Promise.any(['cloudflare.com', 'example.com', 'microsoft.com', 'wikipedia.org'].map(lookup4)).catch(() => null);
@@ -147,9 +212,11 @@ async function runAll(real = {}, opts = {}) {
     return { key: 'dns', name: 'DNS', ok: false, detail: `DNS не работает: сайты не открываются по имени (${err?.code || err?.message || 'нет ответа'})` };
   })();
 
-  const pUdp = udpPublicIp().then((uip) => {
-    const ok = !real.realIPv4 || uip !== real.realIPv4;
-    return { key: 'udp', name: 'UDP (звонки, игры, QUIC)', ok, detail: ok ? `работает через прокси, виден ${uip}` : 'УТЕЧКА: UDP показывает ваш реальный IP' };
+  const pUdp = module.exports.udpPublicIp().then((uip) => {
+    if (isReal(uip)) return { key: 'udp', name: 'UDP (звонки, игры, QUIC)', ok: false, detail: 'УТЕЧКА: UDP показывает ваш реальный IP' };
+    // HTTP/HTTPS-прокси физически не передаёт UDP: если UDP всё же работает — он идёт мимо прокси
+    if (!opts.udpExpected) return { key: 'udp', name: 'UDP (звонки, игры, QUIC)', ok: false, detail: 'УТЕЧКА: UDP работает, хотя HTTP(S)-прокси его не передаёт — значит, он идёт мимо прокси' };
+    return { key: 'udp', name: 'UDP (звонки, игры, QUIC)', ok: true, detail: `работает через прокси, виден ${uip}` };
   }, () => ({ key: 'udp', name: 'UDP (звонки, игры, QUIC)', ok: true,
     detail: opts.udpExpected
       ? 'не работает: сервер SOCKS5 не пропускает UDP (утечки нет, но звонки/игры работать не будут)'
@@ -182,11 +249,18 @@ async function runAll(real = {}, opts = {}) {
     }
   })() : Promise.resolve([]);
 
-  const [v4, v6, d, u, bypass, old] = await Promise.all([pIPv4, pIPv6, pDns, pUdp, pBypass, pOld]);
-  const results = [v4, v6, d, u, ...bypass];
+  // DNS-серверы из локальной сети (роутер): запрос к ним мимо туннеля должен быть заблокирован,
+  // иначе Windows может отправлять имена сайтов провайдеру через роутер
+  const pLanDns = Promise.all(lanDnsServers(phys).map(({ server, via }) => tryDirectUdpDns(via.address, server).then((leaked) => ({
+    key: 'bypass', name: `DNS роутера мимо туннеля (${via.iface})`, ok: !leaked,
+    detail: leaked ? 'УТЕЧКА: DNS-сервер локальной сети отвечает мимо туннеля' : 'заблокировано',
+  }))));
+
+  const [v4, v6, d, u, bypass, lanDns, old] = await Promise.all([pIPv4, pIPv6, pDns, pUdp, pBypass, pLanDns, pOld]);
+  const results = [v4, v6, d, u, ...bypass, ...lanDns];
   if (!phys.length) results.push({ key: 'bypass', name: 'Обход туннеля', ok: true, detail: 'физические адаптеры не найдены' });
   results.push(...old);
   return results;
 }
 
-module.exports = { runAll, udpPublicIp, stunMappedIp, publicIPv4, publicIPv6, physicalAddresses };
+module.exports = { runAll, udpPublicIp, stunMappedIp, publicIPv4, publicIPv6, physicalAddresses, inCidr4, lanDnsServers };

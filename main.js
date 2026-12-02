@@ -69,10 +69,13 @@ const tunnel = new Tunnel({ corePath, workDir: path.join(userDir, 'core') });
 
 const send = (ch, data) => { if (win && !win.isDestroyed()) win.webContents.send(ch, data); };
 let updating = false;
+let afterUpdateReconnect = false;
 const updater = new Updater({
   tunnel,
   send: (ch, d) => { send(ch, d); if (d.state === 'ready') updateTray(); },
   log: (l) => tunnel.log(l),
+  // автоподключение при запуске (или переподключение после обновления) — проверим уже через туннель
+  willAutoConnect: () => { const s = loadSettings(); return !!s.host && (s.autoConnect || afterUpdateReconnect); },
 });
 
 // ---- «Только через S Tunnel» ----
@@ -411,6 +414,7 @@ app.whenReady().then(async () => {
   guard.start().catch((e) => tunnel.log(`Фоновая защита приложений: ${e.message}`));
   health.start();
   const afterUpdate = updater.consumeReconnectFlag();
+  afterUpdateReconnect = afterUpdate;
   if (afterUpdate) tunnel.log(`Обновлено до версии ${app.getVersion()}. Переподключаюсь…`);
   if ((s.autoConnect || afterUpdate) && s.host) doConnect();
   else tz.restore().catch(() => {}); // остался пояс прокси после сбоя — возвращаем ваш

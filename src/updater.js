@@ -14,10 +14,14 @@ try { ({ autoUpdater } = require('electron-updater')); } catch { /* dev без �
 const CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
 
 class Updater {
-  constructor({ tunnel, send, log }) {
+  /** @param {{tunnel, send, log, willAutoConnect?: () => boolean}} o */
+  constructor({ tunnel, send, log, willAutoConnect }) {
     this.tunnel = tunnel;
     this.send = send;
     this.log = log;
+    this.willAutoConnect = willAutoConnect || (() => false);
+    this.silentRun = false;  // фоновая проверка: ошибки сети не показываем, а повторяем позже
+    this.retries = 0;
     this.status = { state: 'idle', version: app.getVersion(), available: '', percent: 0, error: '' };
     this.flagPath = path.join(app.getPath('userData'), 'reconnect-after-update');
     if (!autoUpdater) return;
@@ -26,10 +30,10 @@ class Updater {
     autoUpdater.autoInstallOnAppQuit = false;
     autoUpdater.on('checking-for-update', () => this.set({ state: 'checking', error: '' }));
     autoUpdater.on('update-available', (i) => { this.set({ state: 'available', available: i.version }); this.log(`Доступна новая версия ${i.version}`); });
-    autoUpdater.on('update-not-available', () => this.set({ state: 'latest' }));
+    autoUpdater.on('update-not-available', () => { this.retries = 0; this.set({ state: 'latest' }); });
     autoUpdater.on('download-progress', (p) => this.set({ state: 'downloading', percent: Math.round(p.percent) }));
     autoUpdater.on('update-downloaded', (i) => { this.set({ state: 'ready', available: i.version }); this.log(`Версия ${i.version} скачана — можно установить`); });
-    autoUpdater.on('error', (e) => this.set({ state: 'error', error: shortErr(e) }));
+    autoUpdater.on('error', (e) => this.onError(e));
   }
 
   set(patch) { Object.assign(this.status, patch); this.send('update', this.status); }
@@ -48,7 +52,21 @@ class Updater {
     if (silent && (!['on', 'off'].includes(this.tunnel.state) || !autoUpdater || !app.isPackaged)) return;
     if (!silent && !this.canUseNetwork()) return;
     if (['checking', 'downloading', 'ready'].includes(this.status.state)) return;
-    try { await autoUpdater.checkForUpdates(); } catch (e) { this.set({ state: 'error', error: shortErr(e) }); }
+    this.silentRun = silent;
+    try { await autoUpdater.checkForUpdates(); } catch (e) { this.onError(e); }
+  }
+
+  onError(e) {
+    // Фоновая проверка сразу после запуска: сеть могла ещё не подняться — тихо повторим через минуту
+    if (this.silentRun && ['checking', 'idle'].includes(this.status.state)) {
+      this.set({ state: 'idle', error: '' });
+      if (this.retries < 5) {
+        this.retries += 1;
+        setTimeout(() => this.check({ silent: true }), 60 * 1000);
+      }
+      return;
+    }
+    this.set({ state: 'error', error: shortErr(e) });
   }
 
   async download() {
@@ -75,10 +93,15 @@ class Updater {
   }
 
   start() {
-    setTimeout(() => this.check({ silent: true }), 30 * 1000);
+    // Сразу после запуска. Если включено автоподключение — дожидаемся туннеля (пока он
+    // поднимается, kill switch держит сеть закрытой), и проверяем уже через прокси.
+    setTimeout(() => { if (!this.willAutoConnect()) this.check({ silent: true }); }, 3000);
     setInterval(() => this.check({ silent: true }), CHECK_EVERY_MS);
-    // сразу после подключения тоже проверим (тихо)
-    this.tunnel.on('state', (st) => { if (st.state === 'on' && this.status.state === 'idle') this.check({ silent: true }); });
+    // сразу после подключения — тоже (тихо), если ещё не проверяли
+    // как только появился интернет (туннель подключился или его выключили) — если ещё не проверяли
+    this.tunnel.on('state', (st) => {
+      if ((st.state === 'on' || st.state === 'off') && this.status.state === 'idle') this.check({ silent: true });
+    });
   }
 }
 

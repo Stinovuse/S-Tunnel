@@ -231,6 +231,12 @@ $('emergency').onclick = () => api.openEmergency();
 api.onState(renderState);
 function renderHealth(h) {
   const b = $('healthBanner');
+  // точка статуса: зелёная только если туннель включён И все проверки пройдены
+  if (current === 'on' && h) {
+    $('dot').className = `dot ${h.ok ? 'on' : 'warn'}`;
+    $('stateText').textContent = h.pending ? 'Подключено — проверяю защиту…'
+      : h.ok ? 'Защищено — весь трафик через прокси' : 'Подключено, но есть проблема с защитой';
+  }
   if (current === 'on' && h && h.pending) {
     b.className = 'banner info';
     b.textContent = 'Проверяю защиту… Приложения «Только через S Tunnel» получат интернет через несколько секунд, когда все пункты будут проверены.';

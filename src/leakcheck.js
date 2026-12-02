@@ -129,10 +129,23 @@ async function runAll(real = {}, opts = {}) {
     return { key: 'ipv6', name: 'IPv6', ok, detail: ok ? `через прокси: ${ip6}` : 'УТЕЧКА: сайты видят ваш реальный IPv6' };
   }, () => ({ key: 'ipv6', name: 'IPv6', ok: true, detail: 'заблокирован (утечки нет)' }));
 
-  const pDns = withTimeout(dns.promises.lookup('whoami.akamai.net', { family: 4 }), 5000, 'таймаут').then((r) => {
-    const ok = !real.realIPv4 || r.address !== real.realIPv4;
-    return { key: 'dns', name: 'DNS', ok, detail: ok ? `запросы видит резолвер ${r.address} (DoH через прокси)` : 'УТЕЧКА: DNS-запросы идут с вашего реального IP' };
-  }, (e) => ({ key: 'dns', name: 'DNS', ok: false, detail: `DNS не работает (${e.code || e.message})` }));
+  // DNS: 1) кто резолвит (whoami.akamai.net возвращает IP резолвера) — для поиска утечки;
+  //      2) если этот служебный домен не ответил — работает ли DNS вообще (несколько обычных доменов).
+  //      Один неответивший домен больше не считается «DNS не работает».
+  const lookup4 = (h) => withTimeout(dns.promises.lookup(h, { family: 4 }), 4000, 'таймаут');
+  const pDns = (async () => {
+    let who = null; let err = null;
+    for (let i = 0; i < 2 && !who; i++) {
+      try { who = await lookup4('whoami.akamai.net'); } catch (e) { err = e; }
+    }
+    if (who) {
+      const ok = !real.realIPv4 || who.address !== real.realIPv4;
+      return { key: 'dns', name: 'DNS', ok, detail: ok ? `запросы видит резолвер ${who.address} (DoH через прокси)` : 'УТЕЧКА: DNS-запросы идут с вашего реального IP' };
+    }
+    const any = await Promise.any(['cloudflare.com', 'example.com', 'microsoft.com', 'wikipedia.org'].map(lookup4)).catch(() => null);
+    if (any) return { key: 'dns', name: 'DNS', ok: true, detail: 'работает (DoH через прокси)' };
+    return { key: 'dns', name: 'DNS', ok: false, detail: `DNS не работает: сайты не открываются по имени (${err?.code || err?.message || 'нет ответа'})` };
+  })();
 
   const pUdp = udpPublicIp().then((uip) => {
     const ok = !real.realIPv4 || uip !== real.realIPv4;

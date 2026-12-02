@@ -76,6 +76,8 @@ class HealthMonitor extends EventEmitter {
         // Автоисправление того, что можно исправить, и повторная проверка через 3 с
         if (bad.some((r) => r.key === 'oldconn')) await this.tunnel.resetOldConnections().catch(() => {});
         if (bad.some((r) => r.key === 'tz')) await this.reapplyTz('часовой пояс сбился').catch(() => {});
+        // DNS: Windows запоминает неудачные ответы на минуты — очищаем кэш перед повтором
+        if (bad.some((r) => r.key === 'dns')) await require('./firewall').runPsFree('Clear-DnsClientCache', 20000).catch(() => {});
         await wait(3000);
         if (this.tunnel.state !== 'on') return this.problems;
         results = await this.tunnel.runLeakTest({ quiet: true, publish: false });

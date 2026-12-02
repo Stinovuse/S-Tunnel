@@ -85,19 +85,24 @@ class Tunnel extends EventEmitter {
     this.leakResults = [];
     this.lastError = '';
     this.setState('connecting');
+    const t0 = Date.now();
     try {
       if (!fs.existsSync(this.corePath)) throw new Error(`Не найдено ядро: ${this.corePath}`);
-      const proxyIp = await this.resolveProxy(settings);
+      const [proxyIp, ksActive] = await Promise.all([this.resolveProxy(settings), firewall.isActive()]);
       this.emit('resolved', proxyIp);
 
-      // Запоминаем реальный IP до подключения (только чтобы сравнить в тестах; никуда не отправляется)
-      if (!(await firewall.isActive())) {
-        this.real = {};
-        try { this.real.realIPv4 = await leak.publicIPv4(); } catch {}
-        try { this.real.realIPv6 = await leak.publicIPv6(); } catch {}
+      // Запоминаем реальный IP до подключения (только чтобы сравнить в проверках; не показывается и никуда не отправляется)
+      if (!ksActive) {
+        const [r4, r6] = await Promise.allSettled([leak.publicIPv4(5000), leak.publicIPv6(2500)]);
+        this.real = {
+          realIPv4: r4.status === 'fulfilled' ? r4.value : undefined,
+          realIPv6: r6.status === 'fulfilled' ? r6.value : undefined,
+        };
       }
 
       this.log('Включаю kill switch (Windows Firewall)…');
+      // правила брандмауэра и очистка старых адресов туннеля — одновременно
+      const cleanup = firewall.cleanupTunAddresses();
       await firewall.enable({ corePath: this.corePath, proxyIp, proxyPort: settings.port, allowLan: settings.allowLan, udp: supportsUdp(settings.protocol), direct: (settings.excludedApps || []).length > 0 });
 
       const cfg = buildConfig({
@@ -107,14 +112,16 @@ class Tunnel extends EventEmitter {
       });
       this.cfgJson = JSON.stringify(cfg, null, 2); // только в памяти
 
-      await this.startCore();
+      await cleanup;
+      await this.spawnCore();
       this.proxyIp = proxyIp;
-      await this.resetOldConnections();
-      // Часовой пояс прокси ставим ДО статуса «включено»: приложения «Только через S Tunnel»
-      // получат сеть только после того, как монитор проверит ВСЕ пункты (src/health.js)
-      if (this.afterConnect) {
-        try { await this.afterConnect(); } catch (e) { this.log(`После подключения: ${e.message}`); }
-      }
+      // Сброс старых соединений и часовой пояс прокси — одновременно, ДО статуса «включено»:
+      // приложения «Только через S Tunnel» получат сеть, только когда монитор проверит ВСЕ пункты
+      await Promise.all([
+        this.resetOldConnections(),
+        this.afterConnect ? this.afterConnect().catch((e) => this.log(`После подключения: ${e.message}`)) : null,
+      ]);
+      this.log(`Туннель поднят за ${((Date.now() - t0) / 1000).toFixed(1)} с, проверяю защиту…`);
       this.setState('on');
     } catch (e) {
       this.log(`Ошибка: ${e.message}`);

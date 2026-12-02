@@ -107,8 +107,7 @@ async function applyProxyTimezone() {
   if (!loadSettings().syncTimezone) return;
   tunnel.log('Определяю часовой пояс прокси…');
   const info = await tz.detectProxyTimezone();
-  const win = await tz.ianaToWindows(info.iana);
-  await tz.apply(win);
+  const win = await tz.applyIana(info.iana);
   tzInfo = { ...info, win };
   tunnel.log(`Часовой пояс Windows: ${info.iana} (${win})${info.place ? `, как у прокси — ${info.place}` : ''}`);
 }
@@ -149,7 +148,7 @@ let healthAlerted = false;
 health.on('change', ({ ok, problems, notify }) => {
   send('health', health.snapshot());
   updateTray();
-  if (!ok && notify && tunnel.state !== 'off') {
+  if (!ok && notify && problems.length && tunnel.state !== 'off') {
     healthAlerted = true;
     for (const p of problems) tunnel.log(`ПРОБЛЕМА: ${p}`);
     if (loadSettings().guardedApps.length) tunnel.log('Приложения «Только через S Tunnel» отключены от интернета до устранения проблемы');

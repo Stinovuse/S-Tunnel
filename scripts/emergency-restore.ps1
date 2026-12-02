@@ -15,6 +15,15 @@ if (Test-Path $state) {
       Set-NetFirewallProfile -Name $p.Name -DefaultOutboundAction $p.DefaultOutboundAction -ErrorAction SilentlyContinue
     }
   }
+  # правила, выключенные версией 0.11+ (ключи COM)
+  $keys = @{}; foreach ($k in @($s.comRules)) { if ($k -is [string] -and $k) { $keys[$k] = $true } }
+  if ($keys.Count) {
+    $fw = New-Object -ComObject HNetCfg.FwPolicy2
+    foreach ($r in @($fw.Rules)) {
+      $key = '{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}' -f $r.Name, $r.ApplicationName, $r.ServiceName, $r.Protocol, $r.LocalPorts, $r.RemotePorts, $r.RemoteAddresses, $r.Grouping, $r.Profiles
+      if (-not $r.Enabled -and $r.Direction -eq 2 -and $r.Action -eq 1 -and $keys.ContainsKey($key)) { $r.Enabled = $true }
+    }
+  }
   $names = @(@($s.rules) | Where-Object { $_ -is [string] -and $_ })
   if ($names.Count) {
     $ok = @(Get-NetFirewallRule -PolicyStore PersistentStore -Direction Outbound -Action Allow -Enabled False -ErrorAction SilentlyContinue |

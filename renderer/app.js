@@ -231,7 +231,14 @@ $('emergency').onclick = () => api.openEmergency();
 api.onState(renderState);
 function renderHealth(h) {
   const b = $('healthBanner');
+  if (current === 'on' && h && h.pending) {
+    b.className = 'banner info';
+    b.textContent = 'Проверяю защиту… Приложения «Только через S Tunnel» получат интернет через несколько секунд, когда все пункты будут проверены.';
+    return;
+  }
+  b.className = 'banner hidden';
   if (current === 'on' && h && !h.ok && h.problems.length) {
+    b.className = 'banner';
     b.textContent = '';
     const t = document.createElement('b'); t.textContent = 'Проблема с защитой — приложения «Только через S Tunnel» отключены от интернета:';
     const ul = document.createElement('ul');

@@ -33,13 +33,20 @@ class HealthMonitor extends EventEmitter {
     this.verified = false;   // все проверки прошли хотя бы раз после подключения
     this.lastIp = '';
     this.lastCheck = 0;
+    this.pending = false;    // туннель включён, первая проверка ещё идёт
     this.running = false;
     this.timer = null;
     // любое изменение состояния туннеля: не «on» -> сразу «не в порядке»
     this.tunnel.on('state', (st) => {
-      if (st.state === 'on' && !this.verified && !this.running) { this.check(); return; }
+      if (st.state === 'on' && !this.verified && !this.running) {
+        this.pending = true;
+        this.emit('change', { ok: false, problems: this.problems, notify: false });
+        this.check();
+        return;
+      }
       if (st.state !== 'on') {
         this.verified = false;
+        this.pending = false;
         const why = { off: 'туннель выключен', connecting: 'идёт подключение', broken: 'туннель оборвался', error: 'ошибка туннеля' }[st.state] || st.state;
         this.set([why], st.state === 'broken' || st.state === 'error');
       }
@@ -90,7 +97,10 @@ class HealthMonitor extends EventEmitter {
       this.tunnel.emit('state', this.tunnel.snapshot());
 
       this.lastCheck = Date.now();
+      const wasPending = this.pending;
+      this.pending = false;
       this.set(bad.map((r) => `${r.name}: ${r.detail}`), true);
+      if (wasPending && !bad.length) this.emit('change', { ok: true, problems: [], notify: false });
       if (!bad.length) this.verified = true;
       return this.problems;
     } catch (e) {
@@ -117,7 +127,9 @@ class HealthMonitor extends EventEmitter {
     } catch { /* фоновая защита сочтёт файл устаревшим и отключит приложения — безопасно */ }
   }
 
-  snapshot() { return { ok: this.tunnel.state === 'on' && !this.problems.length, problems: this.problems }; }
+  snapshot() {
+    return { ok: this.tunnel.state === 'on' && !this.problems.length && !this.pending, pending: this.pending, problems: this.problems };
+  }
 }
 
 module.exports = { HealthMonitor, HEALTH_FILE };

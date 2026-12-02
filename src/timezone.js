@@ -4,7 +4,7 @@
 // как если бы компьютер находился там же, где прокси. При отключении пояс возвращается.
 // Исходный пояс хранится в C:\ProgramData\STunnel\timezone.json (только для администраторов),
 // поэтому его восстановит и S Tunnel после сбоя, и аварийный скрипт.
-const { runPs } = require('./firewall');
+const { runPsFree: runPs } = require('./firewall');
 
 const q = (s) => `'${String(s).replace(/'/g, "''")}'`;
 const IANA_RE = /^[A-Za-z_]+(\/[A-Za-z0-9_+\-]+){0,2}$|^UTC$/;
@@ -41,15 +41,17 @@ async function detectProxyTimezone() {
     async () => { const j = await getJson('https://ipapi.co/json/'); return { iana: j.timezone, ip: j.ip, place: [j.city, j.country_name].filter(Boolean).join(', ') }; },
     async () => { const j = await getJson('https://ipinfo.io/json'); return { iana: j.timezone, ip: j.ip, place: [j.city, j.country].filter(Boolean).join(', ') }; },
   ];
-  let last;
-  for (const s of sources) {
-    try {
-      const r = await s();
-      if (r.iana && IANA_RE.test(r.iana)) return r;
-      last = new Error('сервис не вернул часовой пояс');
-    } catch (e) { last = e; }
+  // все сервисы одновременно — берём первый корректный ответ
+  try {
+    return await Promise.any(sources.map(async (src) => {
+      const r = await src();
+      if (!r.iana || !IANA_RE.test(r.iana)) throw new Error('сервис не вернул часовой пояс');
+      return r;
+    }));
+  } catch (e) {
+    const last = e.errors ? e.errors[e.errors.length - 1] : e;
+    throw new Error(`не удалось определить часовой пояс прокси (${last?.message})`);
   }
-  throw new Error(`не удалось определить часовой пояс прокси (${last?.message})`);
 }
 
 /** IANA (Asia/Singapore) -> Windows ID (Singapore Standard Time) через ICU Windows, иначе таблица. */
@@ -111,4 +113,43 @@ async function currentWindowsZone() {
   return runPs('(Get-TimeZone).Id', 20000);
 }
 
-module.exports = { detectProxyTimezone, ianaToWindows, apply, restore, currentWindowsZone, FALLBACK };
+const winCache = new Map(); // IANA -> Windows ID (на время работы приложения)
+
+/**
+ * Сопоставить пояс и сразу поставить его — один вызов PowerShell вместо двух.
+ * Если пояс уже стоит (переподключение) — ничего не меняет. Возвращает Windows ID.
+ */
+async function applyIana(iana) {
+  if (!IANA_RE.test(iana)) throw new Error('некорректный часовой пояс');
+  const known = winCache.get(iana) || '';
+  const r = await runPs(`${STATE}
+$win = ${q(known)}
+if (-not $win) {
+  try {
+    Add-Type -Namespace STunnel -Name Icu -MemberDefinition @'
+[DllImport("icu.dll", CharSet = CharSet.Unicode)]
+public static extern int ucal_getWindowsTimeZoneID(string id, int len, System.Text.StringBuilder winid, int cap, ref int status);
+'@
+    $sb = New-Object System.Text.StringBuilder 128
+    $st = 0
+    $n = [STunnel.Icu]::ucal_getWindowsTimeZoneID(${q(iana)}, ${iana.length}, $sb, 128, [ref]$st)
+    if ($st -le 0 -and $n -gt 0) { $win = $sb.ToString().Substring(0, $n) }
+  } catch {}
+  if (-not $win) { $win = ${q(FALLBACK[iana] || '')} }
+}
+if (-not $win) { throw ('нет соответствия в Windows для ' + ${q(iana)}) }
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+if (-not (Test-Path $state)) {
+  $auto = $null
+  try { $auto = (Get-ItemProperty -Path $tzKey -Name Start -ErrorAction Stop).Start } catch {}
+  (@{ original = (Get-TimeZone).Id; tzauto = $auto } | ConvertTo-Json) | Set-Content -Encoding UTF8 -Path $state
+}
+try { Set-ItemProperty -Path $tzKey -Name Start -Value 4 -ErrorAction Stop; Stop-Service tzautoupdate -Force -ErrorAction SilentlyContinue } catch {}
+if ((Get-TimeZone).Id -ne $win) { Set-TimeZone -Id $win }
+$win`, 60000);
+  if (!r) throw new Error(`нет соответствия в Windows для ${iana}`);
+  winCache.set(iana, r);
+  return r;
+}
+
+module.exports = { detectProxyTimezone, ianaToWindows, apply, applyIana, restore, currentWindowsZone, FALLBACK };

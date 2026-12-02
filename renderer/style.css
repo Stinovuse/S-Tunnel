@@ -48,3 +48,4 @@ label.pickrow span { color:var(--muted); font-size:11px; overflow:hidden; text-o
 .banner ul { margin:6px 0 0; padding-left:18px; list-style:disc; }
 .banner li { display:list-item; border:0; padding:1px 0; color:#fecaca; font-size:12px; }
 h2 .muted { text-transform:none; letter-spacing:0; font-weight:400; }
+.banner.info { background:#1e2a3d; border-color:#2f4a73; color:#bfdbfe; }

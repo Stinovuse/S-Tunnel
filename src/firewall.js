@@ -20,12 +20,16 @@ const LAN = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.254.0.0/16',
 const q = (s) => `'${String(s).replace(/'/g, "''")}'`;
 const qList = (arr) => arr.map(q).join(',');
 
-// Все операции с брандмауэром выполняются строго по очереди
+// Изменения правил брандмауэра выполняются строго по очереди (runPs).
+// Чтение и операции, не трогающие правила, идут параллельно (runPsFree) — так быстрее.
 let queue = Promise.resolve();
 function runPs(script, timeoutMs = 120000) {
   const run = queue.then(() => runPsNow(script, timeoutMs));
   queue = run.catch(() => {});
   return run;
+}
+function runPsFree(script, timeoutMs = 120000) {
+  return runPsNow(script, timeoutMs);
 }
 
 function runPsNow(script, timeoutMs) {
@@ -70,9 +74,62 @@ function cleanClixml(text) {
 const STATE_PS = `$dir = Join-Path $env:ProgramData 'STunnel'; $state = Join-Path $dir 'killswitch.json'`;
 
 async function isActive() {
-  const r = await runPs(`${STATE_PS}; if (Test-Path $state) { 'yes' } else { 'no' }`);
+  const r = await runPsFree(`${STATE_PS}; if (Test-Path $state) { 'yes' } else { 'no' }`);
   return r === 'yes';
 }
+
+/**
+ * @param {object} o
+ * @param {string} o.corePath  полный путь к sing-box.exe
+ * @param {string} o.proxyIp
+ * @param {number} o.proxyPort
+ * @param {boolean} o.allowLan
+ * @param {boolean} o.udp       SOCKS5: разрешить ядру UDP к серверу прокси
+ * @param {boolean} o.direct    есть приложения-исключения: ядру разрешён прямой выход
+ */
+// Быстрая работа с правилами через COM HNetCfg.FwPolicy2 (в десятки раз быстрее
+// командлетов NetSecurity, которые на сотнях правил занимали ~15 секунд).
+// Ключ правила — набор его полей (COM не даёт уникальный ID): по нему правила
+// выключаются при включении защиты и включаются обратно при отключении.
+const COM_PS = `
+$fw = New-Object -ComObject HNetCfg.FwPolicy2
+function RuleKey($r) { '{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}' -f $r.Name, $r.ApplicationName, $r.ServiceName, $r.Protocol, $r.LocalPorts, $r.RemotePorts, $r.RemoteAddresses, $r.Grouping, $r.Profiles }
+function Add-FwRule([string]$name, [string]$app, [int]$proto, [string]$remote, [string]$rport, [string]$local, [string]$lport) {
+  $r = New-Object -ComObject HNetCfg.FWRule
+  $r.Name = $name; $r.Grouping = '${GROUP}'; $r.Direction = 2; $r.Action = 1; $r.Profiles = 0x7FFFFFFF
+  if ($app) { $r.ApplicationName = $app }
+  $r.Protocol = $proto
+  if ($rport) { $r.RemotePorts = $rport }
+  if ($lport) { $r.LocalPorts = $lport }
+  if ($remote) { $r.RemoteAddresses = $remote }
+  if ($local) { $r.LocalAddresses = $local }
+  $r.Enabled = $true
+  $fw.Rules.Add($r)
+}
+function Remove-OurRules { foreach ($r in @($fw.Rules)) { if ($r.Grouping -eq '${GROUP}') { $fw.Rules.Remove($r.Name) } } }
+function Restore-State($s) {
+  # Файлу не доверяем вслепую: восстанавливаем только допустимые значения.
+  # Брандмауэр по этому файлу никогда не ВЫКЛЮЧАЕТСЯ (Enabled=False игнорируется).
+  foreach ($p in @($s.profiles)) {
+    if ($p -and @('Domain','Private','Public') -contains $p.Name -and
+        @('Allow','Block','NotConfigured') -contains $p.DefaultOutboundAction) {
+      Set-NetFirewallProfile -Name $p.Name -DefaultOutboundAction $p.DefaultOutboundAction -ErrorAction SilentlyContinue
+    }
+  }
+  $keys = @{}; foreach ($k in @($s.comRules)) { if ($k -is [string] -and $k) { $keys[$k] = $true } }
+  if ($keys.Count) {
+    foreach ($r in @($fw.Rules)) {
+      if (-not $r.Enabled -and $r.Direction -eq 2 -and $r.Action -eq 1 -and $keys.ContainsKey((RuleKey $r))) { $r.Enabled = $true }
+    }
+  }
+  # формат версий до 0.11 — имена правил
+  $names = @(@($s.rules) | Where-Object { $_ -is [string] -and $_ })
+  if ($names.Count) {
+    $ok = @(Get-NetFirewallRule -PolicyStore PersistentStore -Direction Outbound -Action Allow -Enabled False -ErrorAction SilentlyContinue |
+      Where-Object { $names -contains $_.Name } | ForEach-Object { $_.Name })
+    if ($ok.Count) { Enable-NetFirewallRule -Name $ok -ErrorAction SilentlyContinue }
+  }
+}`;
 
 /**
  * @param {object} o
@@ -86,19 +143,10 @@ async function isActive() {
 async function enable(o) {
   // Исключения работают через ядро (правило process_path -> direct), поэтому прямой выход
   // разрешён только sing-box.exe — программы по-прежнему не могут выйти мимо туннеля сами.
-  const directRule = o.direct
-    ? `New-NetFirewallRule -DisplayName 'STunnel: ядро -> напрямую (исключения)' -Group '${GROUP}' -Direction Outbound -Action Allow -Program ${q(o.corePath)} | Out-Null`
-    : '';
-  // UDP-ретранслятор SOCKS5 выдаёт порт динамически, поэтому порт не ограничиваем,
-  // но адрес — строго IP прокси и только для sing-box.exe.
-  const udpRule = o.udp
-    ? `New-NetFirewallRule -DisplayName 'STunnel: ядро -> прокси (UDP)' -Group '${GROUP}' -Direction Outbound -Action Allow -Program ${q(o.corePath)} -Protocol UDP -RemoteAddress ${q(o.proxyIp)} | Out-Null`
-    : '';
-  const lanRule = o.allowLan
-    ? `New-NetFirewallRule -DisplayName 'STunnel: локальная сеть' -Group '${GROUP}' -Direction Outbound -Action Allow -RemoteAddress ${qList(LAN)} | Out-Null`
-    : '';
+  // UDP-ретранслятор SOCKS5 выдаёт порт динамически: порт не ограничиваем, адрес — только IP прокси.
   const script = `
 ${STATE_PS}
+${COM_PS}
 $svc = Get-Service MpsSvc
 if ($svc.Status -ne 'Running') { throw 'Служба «Брандмауэр Защитника Windows» не запущена (возможно, её отключил сторонний антивирус). Без неё защита от утечек невозможна.' }
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
@@ -107,21 +155,21 @@ New-Item -ItemType Directory -Force -Path $dir | Out-Null
 if (-not (Test-Path $state)) {
   $profiles = @(Get-NetFirewallProfile -PolicyStore PersistentStore | ForEach-Object {
     @{ Name = [string]$_.Name; Enabled = [string]$_.Enabled; DefaultOutboundAction = [string]$_.DefaultOutboundAction } })
-  $rules = @(Get-NetFirewallRule -PolicyStore PersistentStore -Direction Outbound -Action Allow -Enabled True |
-    Where-Object { $_.Group -ne '${GROUP}' } | ForEach-Object { [string]$_.Name })
+  $toDisable = @(@($fw.Rules) | Where-Object { $_.Enabled -and $_.Direction -eq 2 -and $_.Action -eq 1 -and $_.Grouping -ne '${GROUP}' })
+  $keys = @($toDisable | ForEach-Object { RuleKey $_ })
   # Сначала сохраняем состояние, потом меняем — чтобы его всегда можно было восстановить
-  (@{ profiles = $profiles; rules = $rules } | ConvertTo-Json -Depth 4) | Set-Content -Encoding UTF8 -Path $state
-  if ($rules.Count) { Disable-NetFirewallRule -Name $rules -ErrorAction SilentlyContinue }
+  (@{ profiles = $profiles; comRules = $keys } | ConvertTo-Json -Depth 4) | Set-Content -Encoding UTF8 -Path $state
+  foreach ($r in $toDisable) { $r.Enabled = $false }
 }
-Remove-NetFirewallRule -Group '${GROUP}' -ErrorAction SilentlyContinue
+Remove-OurRules
 Set-NetFirewallProfile -All -Enabled True -DefaultOutboundAction Block
-New-NetFirewallRule -DisplayName 'STunnel: ядро -> прокси' -Group '${GROUP}' -Direction Outbound -Action Allow -Program ${q(o.corePath)} -Protocol TCP -RemoteAddress ${q(o.proxyIp)} -RemotePort ${Number(o.proxyPort)} | Out-Null
-New-NetFirewallRule -DisplayName 'STunnel: трафик внутри туннеля' -Group '${GROUP}' -Direction Outbound -Action Allow -LocalAddress ${q(TUN_V4)},${q(TUN_V6)} | Out-Null
-New-NetFirewallRule -DisplayName 'STunnel: DHCP' -Group '${GROUP}' -Direction Outbound -Action Allow -Protocol UDP -LocalPort 68 -RemotePort 67 | Out-Null
-New-NetFirewallRule -DisplayName 'STunnel: DHCPv6' -Group '${GROUP}' -Direction Outbound -Action Allow -Protocol UDP -LocalPort 546 -RemotePort 547 | Out-Null
-${udpRule}
-${directRule}
-${lanRule}
+Add-FwRule 'STunnel: ядро -> прокси' ${q(o.corePath)} 6 ${q(o.proxyIp)} ${q(String(Number(o.proxyPort)))} '' ''
+Add-FwRule 'STunnel: трафик внутри туннеля' '' 256 '' '' ${q(`${TUN_V4},${TUN_V6}`)} ''
+Add-FwRule 'STunnel: DHCP' '' 17 '' '67' '' '68'
+Add-FwRule 'STunnel: DHCPv6' '' 17 '' '547' '' '546'
+${o.udp ? `Add-FwRule 'STunnel: ядро -> прокси (UDP)' ${q(o.corePath)} 17 ${q(o.proxyIp)} '' '' ''` : ''}
+${o.direct ? `Add-FwRule 'STunnel: ядро -> напрямую (исключения)' ${q(o.corePath)} 256 '' '' '' ''` : ''}
+${o.allowLan ? `Add-FwRule 'STunnel: локальная сеть' '' 256 ${q(LAN.join(','))} '' '' ''` : ''}
 'ok'`;
   return runPs(script);
 }
@@ -129,24 +177,12 @@ ${lanRule}
 async function disable() {
   const script = `
 ${STATE_PS}
-Remove-NetFirewallRule -Group '${GROUP}' -ErrorAction SilentlyContinue
+${COM_PS}
+Remove-OurRules
 if (Test-Path $state) {
   $s = $null
   try { $s = Get-Content -Raw -Path $state | ConvertFrom-Json } catch {}
-  # Файлу не доверяем вслепую: восстанавливаем только допустимые значения.
-  # Брандмауэр по этому файлу никогда не ВЫКЛЮЧАЕТСЯ (Enabled=False игнорируется).
-  foreach ($p in @($s.profiles)) {
-    if ($p -and @('Domain','Private','Public') -contains $p.Name -and
-        @('Allow','Block','NotConfigured') -contains $p.DefaultOutboundAction) {
-      Set-NetFirewallProfile -Name $p.Name -DefaultOutboundAction $p.DefaultOutboundAction -ErrorAction SilentlyContinue
-    }
-  }
-  $names = @(@($s.rules) | Where-Object { $_ -is [string] -and $_ })
-  if ($names.Count) {
-    $ok = @(Get-NetFirewallRule -PolicyStore PersistentStore -Direction Outbound -Action Allow -Enabled False -ErrorAction SilentlyContinue |
-      Where-Object { $names -contains $_.Name } | ForEach-Object { $_.Name })
-    if ($ok.Count) { Enable-NetFirewallRule -Name $ok -ErrorAction SilentlyContinue }
-  }
+  Restore-State $s
   Remove-Item -Force -Path $state -ErrorAction SilentlyContinue
 } else {
   Get-NetFirewallProfile -PolicyStore PersistentStore | Where-Object { $_.DefaultOutboundAction -eq 'Block' } |
@@ -173,7 +209,7 @@ foreach ($ip in @(${q(TUN_V4)}, ${q(TUN_V6)})) {
 Get-NetIPAddress -InterfaceAlias 'STunnel' -ErrorAction SilentlyContinue |
   Remove-NetIPAddress -Confirm:$false -ErrorAction SilentlyContinue
 'ok'`;
-  try { await runPs(script, 30000); } catch { /* не критично: ядро само сообщит об ошибке */ }
+  try { await runPsFree(script, 30000); } catch { /* не критично: ядро само сообщит об ошибке */ }
 }
 
 // ---- Соединения, открытые ДО подключения туннеля ----
@@ -219,7 +255,7 @@ foreach ($c in $conns) {
   if ([STunnel.Tcp]::SetTcpEntry([ref]$row) -eq 0) { $n++ }
 }
 "$n"`;
-  return parseInt(await runPs(script, 60000), 10) || 0;
+  return parseInt(await runPsFree(script, 60000), 10) || 0;
 }
 
 /** Список соединений, всё ещё идущих мимо туннеля: [{proc, remote}] */
@@ -230,7 +266,7 @@ $out = foreach ($c in $conns) {
   [pscustomobject]@{ proc = [string]$name; remote = "$($c.RemoteAddress):$($c.RemotePort)" }
 }
 ConvertTo-Json -Compress -InputObject @($out)`;
-  const r = await runPs(script, 60000);
+  const r = await runPsFree(script, 60000);
   try { const j = JSON.parse(r || '[]'); return Array.isArray(j) ? j : [j]; } catch { return []; }
 }
 
@@ -254,7 +290,7 @@ ConvertTo-Json -Compress -InputObject @($hit | ForEach-Object { [string]$_.Execu
 
 /** Установленные приложения: ярлыки меню «Пуск» -> [{name, exe}] */
 async function listStartMenuApps() {
-  const r = await runPs(`$dirs = @([Environment]::GetFolderPath('CommonStartMenu'), [Environment]::GetFolderPath('StartMenu'))
+  const r = await runPsFree(`$dirs = @([Environment]::GetFolderPath('CommonStartMenu'), [Environment]::GetFolderPath('StartMenu'))
 $sh = New-Object -ComObject WScript.Shell
 $out = foreach ($l in @(Get-ChildItem -Path $dirs -Recurse -Filter *.lnk -ErrorAction SilentlyContinue)) {
   $t = ''
@@ -269,7 +305,7 @@ ConvertTo-Json -Compress -InputObject @($out)`, 120000);
 
 /** Установленные приложения-пакеты (MSIX/Store, не системные) -> [{name, pfn, dir}] */
 async function listPackagedApps() {
-  const r = await runPs(`$names = @{}
+  const r = await runPsFree(`$names = @{}
 try {
   foreach ($a in @(Get-StartApps)) {
     if ($a.AppID -like '*!*') { $pfn = $a.AppID.Split('!')[0]; if (-not $names.ContainsKey($pfn)) { $names[$pfn] = $a.Name } }
@@ -294,7 +330,7 @@ ConvertTo-Json -Compress -InputObject @($out)`, 180000);
 /** Текущие папки установки пакетов (после обновления путь меняется) -> {pfn: [dir,...]} */
 async function resolvePackages(pfns) {
   if (!pfns.length) return {};
-  const r = await runPs(`$want = @(${pfns.map(q).join(',')})
+  const r = await runPsFree(`$want = @(${pfns.map(q).join(',')})
 $res = @{}
 foreach ($p in @(Get-AppxPackage -AllUsers -PackageTypeFilter Main -ErrorAction SilentlyContinue)) {
   if ($want -contains $p.PackageFamilyName -and $p.InstallLocation) {
@@ -308,7 +344,7 @@ ConvertTo-Json -Compress -Depth 3 -InputObject $res`, 120000);
 
 /** .exe внутри папки пакета (WindowsApps читаем силами PowerShell от администратора). */
 async function listExesInDir(dir) {
-  const r = await runPs(`$out = @(Get-ChildItem -LiteralPath ${q(dir)} -Recurse -Filter *.exe -File -ErrorAction SilentlyContinue | Select-Object -First 400 | ForEach-Object { $_.FullName })
+  const r = await runPsFree(`$out = @(Get-ChildItem -LiteralPath ${q(dir)} -Recurse -Filter *.exe -File -ErrorAction SilentlyContinue | Select-Object -First 400 | ForEach-Object { $_.FullName })
 ConvertTo-Json -Compress -InputObject $out`, 120000);
   try { const j = JSON.parse(r || '[]'); return Array.isArray(j) ? j : [j]; } catch { return []; }
 }
@@ -316,7 +352,7 @@ ConvertTo-Json -Compress -InputObject $out`, 120000);
 /** Состояние фоновой задачи «S Tunnel Guard»: Running / Ready / Disabled / missing */
 async function guardStatus() {
   try {
-    const r = await runPs(`$t = Get-ScheduledTask -TaskName 'S Tunnel Guard' -ErrorAction SilentlyContinue
+    const r = await runPsFree(`$t = Get-ScheduledTask -TaskName 'S Tunnel Guard' -ErrorAction SilentlyContinue
 $st = if ($t) { [string]$t.State } else { 'missing' }
 $fw = ((Get-Service MpsSvc).Status -eq 'Running') -and -not (@(Get-NetFirewallProfile | Where-Object { -not $_.Enabled }).Count)
 "$st|$fw"`, 20000);
@@ -327,9 +363,9 @@ $fw = ((Get-Service MpsSvc).Status -eq 'Running') -and -not (@(Get-NetFirewallPr
 
 async function isAdmin() {
   try {
-    const r = await runPs(`([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)`, 20000);
+    const r = await runPsFree(`([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)`, 20000);
     return r.toLowerCase() === 'true';
   } catch { return false; }
 }
 
-module.exports = { listPackagedApps, resolvePackages, listExesInDir, stopAppProcesses, listStartMenuApps, guardStatus, enable, disable, resetDirectConnections, listDirectConnections, isActive, isAdmin, cleanupTunAddresses, cleanClixml, runPs, GROUP };
+module.exports = { runPsFree, listPackagedApps, resolvePackages, listExesInDir, stopAppProcesses, listStartMenuApps, guardStatus, enable, disable, resetDirectConnections, listDirectConnections, isActive, isAdmin, cleanupTunAddresses, cleanClixml, runPs, GROUP };

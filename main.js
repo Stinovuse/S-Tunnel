@@ -121,8 +121,21 @@ tunnel.extraChecks = async () => {
   const excl = s0.excludedApps.length
     ? [{ key: 'excl', name: 'Исключения', ok: true, detail: `напрямую, мимо прокси: ${s0.excludedApps.map((x) => x.name).join(', ')}` }]
     : [];
-  return [...excl, ...(await tzCheck())];
+  const [ks, gd, tzr] = await Promise.all([killSwitchCheck(), guardCheck(s0), tzCheck()]);
+  return [ks, ...gd, ...excl, ...tzr];
 };
+async function killSwitchCheck() {
+  const r = await firewall.killSwitchStatus().catch((e) => ({ ok: false, detail: `не удалось проверить (${e.message})` }));
+  return { key: 'killswitch', name: 'Kill switch', ok: r.ok, detail: r.ok ? r.detail : `не работает: ${r.detail}` };
+}
+async function guardCheck(s0) {
+  if (!s0.guardedApps.length) return [];
+  const st = await firewall.guardStatus();
+  const ok = st.task === 'Running' && st.firewall;
+  const why = st.task !== 'Running' ? `фоновая задача не работает (${st.task})` : 'брандмауэр Windows выключен';
+  return [{ key: 'guard', name: 'Защита «Только через S Tunnel»', ok,
+    detail: ok ? `работает (${s0.guardedApps.length} прил.)` : `не работает: ${why}` }];
+}
 async function tzCheck() {
   if (!loadSettings().syncTimezone) return [];
   if (!tzInfo || tzInfo.error) {
@@ -145,7 +158,27 @@ const health = new HealthMonitor({
   tunnel,
   getSettings: loadSettings,
   getTz: () => tzInfo,
-  reapplyTz: async (why) => { tunnel.log(`Часовой пояс: ${why} — ставлю заново`); tzInfo = null; await applyProxyTimezone(); },
+  repairGuard: () => guard.installTask(),
+  reapplyTz: async (why) => {
+    tunnel.log(`Часовой пояс: ${why} — ставлю заново`);
+    const prev = tzInfo;
+    try { tzInfo = null; await applyProxyTimezone(); }
+    catch (e) {
+      // Геосервисы временно недоступны, но пояс прокси уже стоит — это не проблема
+      const cur = prev?.win ? await tz.currentWindowsZone().catch(() => '') : '';
+      if (prev?.win && cur === prev.win && why !== 'IP прокси сменился') {
+        tzInfo = prev;
+        tunnel.log('Сервисы определения пояса недоступны — оставляю уже установленный пояс прокси');
+        return;
+      }
+      if (prev?.win && cur !== prev.win) {
+        // пояс сбился, а заново определить нельзя — ставим прежний пояс прокси
+        try { await tz.applyIana(prev.iana); tzInfo = prev; tunnel.log(`Вернул часовой пояс прокси ${prev.iana}`); return; } catch {}
+      }
+      tzInfo = { error: e.message };
+      throw e;
+    }
+  },
 });
 let healthAlerted = false;
 health.on('change', ({ ok, problems, notify }) => {

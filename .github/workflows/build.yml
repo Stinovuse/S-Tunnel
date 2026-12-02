@@ -36,6 +36,9 @@ jobs:
           Copy-Item "sb/$name/*" bin/ -Recurse -Force
           ./bin/sing-box.exe version
 
+      - name: Leak-check scenarios
+        run: node test/checks.test.js
+
       - name: Validate generated configs with real sing-box
         shell: pwsh
         run: |

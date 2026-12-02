@@ -216,6 +216,9 @@ Get-NetIPAddress -InterfaceAlias 'STunnel' -ErrorAction SilentlyContinue |
 // Новый маршрут не действует на уже установленные TCP-соединения: они привязаны к
 // адресу физического адаптера и продолжают идти мимо туннеля с реальным IP.
 const PRIVATE_RE = String.raw`^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|fe80:|f[cd][0-9a-f]{2}:)`;
+// Не интернет: частные сети, CGNAT/Tailscale (100.64/10), link-local, multicast, loopback.
+// Соединения с такими адресами не раскрывают ваш публичный IP и утечкой не считаются.
+const LOCAL_RE = String.raw`^(127\.|::1$|0\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|22[4-9]\.|23\d\.|fe80:|f[cd][0-9a-f]{2}:|ff[0-9a-f]{2}:)`;
 
 function directConnFilter(o) {
   const phys = o.phys.length ? qList(o.phys) : "''";
@@ -225,7 +228,7 @@ $proxy = ${q(o.proxyIp)}
 $corePids = @(Get-Process -Name 'sing-box' -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
 $conns = @(Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue | Where-Object {
   ($phys -contains $_.LocalAddress) -and ($_.RemoteAddress -ne $proxy) -and ($corePids -notcontains $_.OwningProcess) -and
-  ($_.RemoteAddress -notmatch '^(127\\.|::1$)') ${o.allowLan ? `-and ($_.RemoteAddress -notmatch '${PRIVATE_RE}')` : ''}
+  ($_.RemoteAddress -notmatch '${LOCAL_RE}')
 })`;
 }
 
@@ -349,6 +352,26 @@ ConvertTo-Json -Compress -InputObject $out`, 120000);
   try { const j = JSON.parse(r || '[]'); return Array.isArray(j) ? j : [j]; } catch { return []; }
 }
 
+/**
+ * Kill switch на месте? Брандмауэр включён во всех профилях, исходящие по умолчанию — Block,
+ * и на месте ключевые правила S Tunnel. -> { ok, detail }
+ */
+async function killSwitchStatus() {
+  const r = await runPsFree(`$fw = New-Object -ComObject HNetCfg.FwPolicy2
+$problems = @()
+if ((Get-Service MpsSvc).Status -ne 'Running') { $problems += 'служба брандмауэра Windows остановлена' }
+foreach ($p in @(Get-NetFirewallProfile)) {
+  if (-not $p.Enabled) { $problems += ('брандмауэр выключен (профиль ' + $p.Name + ')') }
+  elseif ([string]$p.DefaultOutboundAction -ne 'Block') { $problems += ('исходящие соединения не заблокированы (профиль ' + $p.Name + ')') }
+}
+$names = @(@($fw.Rules) | Where-Object { $_.Grouping -eq '${GROUP}' -and $_.Enabled } | ForEach-Object { $_.Name })
+foreach ($need in @('STunnel: ядро -> прокси', 'STunnel: трафик внутри туннеля')) {
+  if ($names -notcontains $need) { $problems += ('нет правила «' + $need + '»') }
+}
+$problems -join '; '`, 30000);
+  return { ok: !r, detail: r || 'брандмауэр включён, исходящие мимо туннеля заблокированы' };
+}
+
 /** Состояние фоновой задачи «S Tunnel Guard»: Running / Ready / Disabled / missing */
 async function guardStatus() {
   try {
@@ -368,4 +391,4 @@ async function isAdmin() {
   } catch { return false; }
 }
 
-module.exports = { runPsFree, listPackagedApps, resolvePackages, listExesInDir, stopAppProcesses, listStartMenuApps, guardStatus, enable, disable, resetDirectConnections, listDirectConnections, isActive, isAdmin, cleanupTunAddresses, cleanClixml, runPs, GROUP };
+module.exports = { runPsFree, killSwitchStatus, listPackagedApps, resolvePackages, listExesInDir, stopAppProcesses, listStartMenuApps, guardStatus, enable, disable, resetDirectConnections, listDirectConnections, isActive, isAdmin, cleanupTunAddresses, cleanClixml, runPs, GROUP };

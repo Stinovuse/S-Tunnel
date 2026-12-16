@@ -2,27 +2,42 @@
 const $ = (id) => document.getElementById(id);
 const api = window.stunnel;
 
-const STATE = {
-  off: ['Отключено', 'off', 'Подключить'],
-  connecting: ['Подключение…', 'warn', 'Отключить'],
-  on: ['Защищено — весь трафик через прокси', 'on', 'Отключить'],
-  broken: ['Обрыв — интернет заблокирован, утечки нет', 'warn', 'Отключить'],
-  error: ['Ошибка — интернет заблокирован, утечки нет', 'bad', 'Отключить'],
-};
 let current = 'off';
-let hasPassword = false;
+let health = null;
+let lastStatus = { state: 'off', leakResults: [] };
 
 function toast(msg) {
   const t = $('toast'); t.textContent = msg; t.classList.remove('hidden');
   clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.add('hidden'), 3500);
 }
+const cleanErr = (e) => String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+function plural(n, a, b, c) { const m = n % 10, h = n % 100; return m === 1 && h !== 11 ? a : (m >= 2 && m <= 4 && (h < 12 || h > 14) ? b : c); }
+
+// ---------- вкладки ----------
+function showTab(name) {
+  document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.id === `tab-${name}`));
+  document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
+  $('tab-' + name).parentElement.scrollTop = 0;
+}
+document.querySelectorAll('.tabs button').forEach((b) => { b.onclick = () => showTab(b.dataset.tab); });
+$('tileProt').onclick = () => showTab('check');
+$('tileProto').onclick = () => showTab('settings');
+
+// ---------- настройки ----------
+const PROTO_NAME = { socks5: 'SOCKS5', https: 'HTTPS', http: 'HTTP' };
+const HINTS = {
+  socks5: 'UDP идёт через прокси, если сервер его поддерживает. Канал до прокси не шифруется.',
+  https: 'Канал до прокси зашифрован. UDP заблокирован.',
+  http: 'Без шифрования канала. UDP заблокирован.',
+};
+function protoHint() { $('protoHint').textContent = HINTS[$('protocol').value] || ''; }
+$('protocol').onchange = protoHint;
 
 function fillSettings(s) {
   $('host').value = s.host || '';
   $('port').value = s.port || '';
   $('username').value = s.username || '';
   $('password').value = '';
-  hasPassword = s.hasPassword;
   $('password').placeholder = s.hasPassword ? '•••••• (сохранён)' : '';
   $('protocol').value = s.protocol || 'http';
   protoHint();
@@ -30,38 +45,10 @@ function fillSettings(s) {
   $('autoConnect').checked = !!s.autoConnect;
   $('syncTimezone').checked = s.syncTimezone !== false;
   $('dnsServer').value = s.dnsServer || '1.1.1.1';
+  $('protoValue').textContent = s.host ? (PROTO_NAME[s.protocol] || s.protocol) : 'не настроен';
 }
 
-function renderState(st) {
-  current = st.state;
-  const [text, cls, btn] = STATE[st.state] || [st.state, 'warn', 'Отключить'];
-  $('stateText').textContent = text;
-  $('dot').className = `dot ${cls}`;
-  $('checkedAt').textContent = st.state === 'on' && st.leakCheckedAt
-    ? `· проверено в ${new Date(st.leakCheckedAt).toLocaleTimeString()}, повтор каждые 30 с` : '';
-  api.health().then(renderHealth).catch(() => {});
-  $('toggle').textContent = btn;
-  $('toggle').disabled = st.state === 'connecting';
-  const b = $('banner');
-  if (st.lastError) { b.textContent = st.lastError; b.classList.remove('hidden'); } else b.classList.add('hidden');
-  const ul = $('results'); ul.innerHTML = '';
-  for (const r of st.leakResults || []) {
-    const li = document.createElement('li');
-    li.className = r.ok ? 'ok' : 'fail';
-    const n = document.createElement('b'); n.textContent = `${r.ok ? '✔' : '✖'} ${r.name}`;
-    const d = document.createElement('span'); d.textContent = r.detail;
-    li.append(n, d); ul.append(li);
-  }
-}
-
-function addLog(line) {
-  const el = $('log');
-  el.textContent += line + '\n';
-  if (el.textContent.length > 60000) el.textContent = el.textContent.slice(-50000);
-  el.scrollTop = el.scrollHeight;
-}
-
-async function save() {
+async function save({ quiet = false } = {}) {
   try {
     const s = await api.save({
       host: $('host').value, port: $('port').value, username: $('username').value,
@@ -69,85 +56,213 @@ async function save() {
       autoConnect: $('autoConnect').checked, syncTimezone: $('syncTimezone').checked, dnsServer: $('dnsServer').value.trim(),
     });
     fillSettings(s);
-    toast(current === 'on' ? 'Сохранено. Переподключитесь, чтобы применить.' : 'Сохранено');
+    if (!quiet) toast(current === 'on' ? 'Сохранено. Переподключитесь, чтобы применить.' : 'Сохранено');
     return true;
-  } catch (e) { toast(String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')); return false; }
+  } catch (e) { toast(cleanErr(e)); return false; }
 }
+$('save').onclick = () => save();
+// переключатели сохраняются сразу
+['syncTimezone', 'autoConnect', 'allowLan'].forEach((id) => { $(id).onchange = () => { if ($('host').value) save(); }; });
 
-const HINTS = {
-  socks5: 'UDP пойдёт через прокси, если сервер это поддерживает (проверка покажет). Канал до прокси не шифруется: провайдер видит, что вы подключены к прокси, и имена сайтов.',
-  https: 'Канал до прокси зашифрован. UDP заблокирован: звонки в части мессенджеров и некоторые игры не будут работать.',
-  http: 'Канал до прокси не шифруется. UDP заблокирован.',
-};
-function protoHint() { $('protoHint').textContent = HINTS[$('protocol').value] || ''; }
-$('protocol').onchange = protoHint;
-
-$('save').onclick = save;
+// ---------- главная: кнопка и статус ----------
 $('toggle').onclick = async () => {
   const btn = $('toggle');
   if (btn.disabled) return;
-  btn.disabled = true;
-  try {
-    if (current === 'off') { if (await save()) await api.connect(); }
-    else { btn.textContent = 'Отключаю…'; await api.disconnect(); }
-  } finally { btn.disabled = current === 'connecting'; }
+  if (current === 'off') {
+    if (!$('host').value.trim()) { showTab('settings'); $('host').focus(); toast('Укажите адрес и порт прокси'); return; }
+    btn.disabled = true;
+    try { if (await save({ quiet: true })) await api.connect(); } finally { btn.disabled = current === 'connecting'; }
+  } else {
+    btn.disabled = true;
+    $('stateText').textContent = 'Отключаю…';
+    try { await api.disconnect(); } finally { btn.disabled = false; }
+  }
 };
+
+async function refreshSub() {
+  const sub = $('stateSub');
+  if (current === 'off') { sub.textContent = 'Нажмите, чтобы подключиться'; return; }
+  if (current === 'connecting') { sub.textContent = 'Включаю защиту и туннель…'; return; }
+  if (current !== 'on') { sub.textContent = 'Интернет заблокирован — утечки нет'; return; }
+  const info = await api.proxyInfo().catch(() => ({}));
+  if (current !== 'on') return;
+  sub.textContent = info.ip ? `IP ${info.ip}${info.place ? ' · ' + info.place : ''}` : 'Определяю IP прокси…';
+}
+
+function renderHome() {
+  const p = $('toggle');
+  const h = health;
+  let cls = 'off', title = 'Отключено';
+  if (current === 'connecting') { cls = 'busy'; title = 'Подключение…'; }
+  else if (current === 'broken') { cls = 'warn'; title = 'Обрыв соединения'; }
+  else if (current === 'error') { cls = 'bad'; title = 'Ошибка подключения'; }
+  else if (current === 'on') {
+    if (!h || h.pending) { cls = 'busy'; title = 'Проверяю защиту…'; }
+    else if (h.ok) { cls = 'on'; title = 'Защищено'; }
+    else { cls = 'warn'; title = 'Есть проблема с защитой'; }
+  }
+  p.className = `power ${cls}`;
+  p.disabled = current === 'connecting';
+  $('stateText').textContent = title;
+  refreshSub();
+
+  // плитка «Защита» и значок на вкладке
+  const pv = $('protValue');
+  const res = lastStatus.leakResults || [];
+  const bad = res.filter((r) => !r.ok).length;
+  if (current !== 'on') { pv.textContent = current === 'off' ? 'Выключена' : 'Сеть заблокирована'; pv.className = 'tvalue' + (current === 'off' ? '' : ' warn'); }
+  else if (!h || h.pending || !res.length) { pv.textContent = 'Проверка…'; pv.className = 'tvalue'; }
+  else if (!bad) { pv.textContent = `✔ ${res.length} из ${res.length}`; pv.className = 'tvalue ok'; }
+  else { pv.textContent = `✖ ${bad} ${plural(bad, 'проблема', 'проблемы', 'проблем')}`; pv.className = 'tvalue bad'; }
+  $('checkBadge').classList.toggle('hidden', !(current === 'on' && h && !h.ok && !h.pending && h.problems.length));
+
+  // баннеры: ошибка подключения и короткая сводка проблем
+  const b = $('banner');
+  if (lastStatus.lastError) { b.textContent = lastStatus.lastError; b.classList.remove('hidden'); } else b.classList.add('hidden');
+  const hb = $('healthBanner');
+  if (current === 'on' && h && !h.pending && !h.ok && h.problems.length) {
+    hb.className = 'banner';
+    hb.textContent = `${h.problems.length} ${plural(h.problems.length, 'проблема', 'проблемы', 'проблем')} с защитой. Приложения «Только через S Tunnel» отключены от интернета.`;
+    const more = document.createElement('button'); more.className = 'link'; more.textContent = 'Подробнее';
+    more.onclick = () => showTab('check');
+    hb.append(' ', more);
+  } else hb.className = 'banner hidden';
+}
+
+// ---------- проверка ----------
+const KEY_ORDER = ['killswitch', 'ipv4', 'ipv6', 'dns', 'udp', 'bypass', 'oldconn', 'tz', 'guard', 'excl'];
+function checkRow(r) {
+  const li = document.createElement('li'); li.className = r.ok ? 'ok' : 'fail';
+  const ic = document.createElement('i'); ic.className = 'ic'; ic.textContent = r.ok ? '✓' : '✕';
+  const d = document.createElement('div');
+  const n = document.createElement('b'); n.textContent = r.name;
+  const t = document.createElement('span'); t.textContent = r.detail; t.title = r.detail;
+  d.append(n, t); li.append(ic, d);
+  return li;
+}
+function renderChecks() {
+  const ul = $('results'); ul.innerHTML = '';
+  const res = lastStatus.leakResults || [];
+  const at = lastStatus.leakCheckedAt;
+  if (current !== 'on' || !res.length) {
+    $('checkTitle').textContent = 'Проверка защиты';
+    $('checkedAt').textContent = current === 'on' ? 'Проверяю…' : 'Подключитесь, чтобы проверить';
+    return;
+  }
+  const bad = res.filter((r) => !r.ok);
+  $('checkTitle').textContent = bad.length ? `Проблем: ${bad.length}` : 'Всё в порядке';
+  $('checkedAt').textContent = `${res.length - bad.length} из ${res.length} пройдено${at ? ' · ' + new Date(at).toLocaleTimeString() : ''}`;
+
+  const order = (r) => { const i = KEY_ORDER.indexOf(r.key); return i < 0 ? 99 : i; };
+  // проблемы — наверху, с подробностями
+  for (const r of [...bad].sort((a, b) => order(a) - order(b))) ul.append(checkRow(r));
+  // пройденные; проверки обхода по всем адаптерам — одной строкой
+  const good = res.filter((r) => r.ok);
+  const bypass = good.filter((r) => r.key === 'bypass');
+  const rest = good.filter((r) => r.key !== 'bypass').sort((a, b) => order(a) - order(b));
+  if (bad.length && good.length) { const g = document.createElement('li'); g.className = 'group'; g.textContent = 'Пройдено'; ul.append(g); }
+  for (const r of rest) {
+    ul.append(checkRow(r));
+    if (r.key === 'udp' && bypass.length) {
+      ul.append(checkRow({ ok: true, name: 'Обход туннеля', detail: `заблокирован на всех адаптерах (${bypass.length} ${plural(bypass.length, 'проверка', 'проверки', 'проверок')})` }));
+    }
+  }
+  if (bypass.length && !rest.some((r) => r.key === 'udp')) {
+    ul.append(checkRow({ ok: true, name: 'Обход туннеля', detail: `заблокирован на всех адаптерах (${bypass.length})` }));
+  }
+}
 $('test').onclick = async () => {
   if (current !== 'on') { toast('Сначала подключитесь'); return; }
   $('test').disabled = true; $('test').textContent = 'Проверяю…';
-  await api.leakTest();
-  $('test').disabled = false; $('test').textContent = 'Проверить';
+  try { await api.leakTest(); } finally { $('test').disabled = false; $('test').textContent = 'Проверить'; }
 };
-function plural(n, a, b, c) { const m = n % 10, h = n % 100; return m === 1 && h !== 11 ? a : (m >= 2 && m <= 4 && (h < 12 || h > 14) ? b : c); }
 
+// ---------- скорость ----------
+let speedRunning = false;
+const fmt = (v) => (v == null ? '—' : v >= 100 ? Math.round(v) : v.toFixed(1));
+function setSpeed({ ping, download, upload, live }) {
+  $('spPing').textContent = ping == null ? '—' : ping;
+  $('spDown').textContent = fmt(download);
+  $('spUp').textContent = fmt(upload);
+  $('spDown').classList.toggle('live', live === 'download');
+  $('spUp').classList.toggle('live', live === 'upload');
+}
+api.onSpeed((p) => {
+  if (!speedRunning) return;
+  const step = { ping: 0, download: 1, upload: 2 }[p.phase];
+  $('spFill').style.width = `${((step + (p.progress || 0)) / 3) * 100}%`;
+  $('spNote').textContent = { ping: 'Измеряю пинг…', download: 'Измеряю загрузку…', upload: 'Измеряю отдачу…' }[p.phase];
+  setSpeed({
+    ping: p.ping,
+    download: p.phase === 'download' ? p.value : p.download,
+    upload: p.phase === 'upload' ? p.value : null,
+    live: p.phase,
+  });
+});
+$('speedBtn').onclick = async () => {
+  if (speedRunning) { api.speedCancel(); return; }
+  speedRunning = true;
+  $('speedBtn').textContent = 'Отмена';
+  $('spBar').classList.remove('hidden'); $('spFill').style.width = '0';
+  setSpeed({});
+  $('spNote').textContent = 'Начинаю…';
+  try {
+    const r = await api.speedTest();
+    if (r.error) { $('spNote').textContent = r.error; setSpeed({}); return; }
+    setSpeed(r);
+    $('spNote').textContent = `${r.via === 'proxy' ? 'Через прокси' : 'Напрямую, без прокси'} · ${new Date(r.at).toLocaleTimeString()}`;
+  } catch (e) {
+    $('spNote').textContent = cleanErr(e);
+  } finally {
+    speedRunning = false;
+    $('speedBtn').textContent = 'Проверить';
+    $('spBar').classList.add('hidden');
+  }
+};
+
+// ---------- приложения ----------
 const GUARD_TEXT = {
-  Running: '● Фоновая защита работает', Ready: '○ Фоновая защита установлена, но не запущена (запустится вместе с Windows)',
-  Disabled: '✖ Фоновая защита отключена в Планировщике заданий', missing: '✖ Фоновая защита не установлена', unknown: '',
+  Running: '', Ready: 'Фоновая защита запустится вместе с Windows',
+  Disabled: '⚠ Фоновая защита отключена в Планировщике заданий', missing: '⚠ Фоновая защита не установлена', unknown: '',
 };
 async function refreshGuard(apps) {
   if (!apps.length) { $('guardState').textContent = ''; return; }
   const st = await api.guardStatus().catch(() => ({ task: 'unknown', firewall: true }));
   let text = GUARD_TEXT[st.task] ?? `Фоновая защита: ${st.task}`;
-  if (!st.firewall) text += ' · ⚠ Брандмауэр Windows выключен: без туннеля приложения закрываются, но их сетевая блокировка не действует. Включите брандмауэр.';
+  if (!st.firewall) text = '⚠ Брандмауэр Windows выключен — блокировка не действует';
   $('guardState').textContent = text;
 }
 
 const LIST_UL = { guarded: 'apps', excluded: 'exclApps' };
-const EMPTY = {
-  guarded: 'Список пуст — все приложения работают как обычно',
-  excluded: 'Список пуст — все приложения идут через прокси',
-};
+const EMPTY = { guarded: 'Пока пусто', excluded: 'Пока пусто — всё идёт через прокси' };
 function renderApps(apps, which = 'guarded') {
   if (which === 'guarded') refreshGuard(apps);
   const ul = $(LIST_UL[which]); ul.innerHTML = '';
   if (!apps.length) {
-    const li = document.createElement('li'); li.className = 'empty';
-    li.textContent = EMPTY[which];
+    const li = document.createElement('li'); li.className = 'empty'; li.textContent = EMPTY[which];
     ul.append(li); return;
   }
   for (const a of apps) {
-    const li = document.createElement('li'); li.className = 'app';
+    const li = document.createElement('li');
     const info = document.createElement('div');
     const n = document.createElement('b'); n.textContent = a.name;
     const p = document.createElement('span');
-    const c = a.count == null ? '' : ` · ${a.count}${a.truncated ? '+' : ''} ${plural(a.count, 'программа', 'программы', 'программ')}`;
-    if (a.type === 'dir') p.textContent = `Приложение целиком${which === 'guarded' ? c : ''} — ${a.path}`;
-    else if (a.type === 'pkg') p.textContent = a.missing ? `Пакет ${a.path} — сейчас не установлен` : `Приложение целиком (пакет MSIX/Store)${which === 'guarded' ? c : ''}`;
-    else p.textContent = `Только этот .exe — ${a.path}`;
-    p.title = a.path;
+    if (a.type === 'pkg') p.textContent = a.missing ? 'не установлено' : 'приложение из Store';
+    else if (a.type === 'dir') p.textContent = 'всё приложение';
+    else p.textContent = 'один файл .exe';
+    if (which === 'guarded' && a.count != null && a.type !== 'exe') p.textContent += ` · ${a.count}${a.truncated ? '+' : ''} ${plural(a.count, 'программа', 'программы', 'программ')}`;
+    p.title = a.path; n.title = a.path;
     info.append(n, p);
     const rm = document.createElement('button'); rm.className = 'small link'; rm.textContent = 'Убрать';
     rm.onclick = async () => renderApps((await api.appsRemove(which, a.path)).apps, which);
     li.append(info, rm); ul.append(li);
   }
 }
-
 function afterAdd(r, which) {
   renderApps(r.apps, which);
   if (r.errors && r.errors.length) toast(r.errors.join('; '));
 }
 
-// ---- окно выбора приложений ----
 let installed = [];
 const picked = new Set();
 function renderPicker() {
@@ -160,26 +275,26 @@ function renderPicker() {
     ul.append(li);
   }
   for (const a of list) {
-    const li = document.createElement('li'); li.className = 'pick';
+    const li = document.createElement('li');
     const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = picked.has(a.path);
-    cb.onchange = () => { cb.checked ? picked.add(a.path) : picked.delete(a.path); $('pkAdd').disabled = !picked.size; };
+    cb.onchange = () => { cb.checked ? picked.add(a.path) : picked.delete(a.path); updPickBtn(); };
     const info = document.createElement('div');
     const n = document.createElement('b'); n.textContent = a.name;
-    const p = document.createElement('span');
-    p.textContent = a.type === 'pkg' ? `Пакет MSIX/Store · ${a.path}` : a.path;
-    p.title = a.where || a.path;
+    const p = document.createElement('span'); p.textContent = a.type === 'pkg' ? 'приложение из Store' : a.path; p.title = a.where || a.path;
     info.append(n, p);
     const label = document.createElement('label'); label.className = 'pickrow';
     label.append(cb, info); li.append(label); ul.append(li);
   }
+  updPickBtn();
+}
+function updPickBtn() {
   $('pkAdd').textContent = picked.size ? `Добавить (${picked.size})` : 'Добавить';
   $('pkAdd').disabled = !picked.size;
 }
 let pickerFor = 'guarded';
-const PICK_TITLE = { guarded: 'Только через S Tunnel', excluded: 'Исключения — без прокси' };
 async function openPicker(which) {
   pickerFor = which;
-  $('pkTitle').textContent = `Выберите приложения · ${PICK_TITLE[which]}`;
+  $('pkTitle').textContent = which === 'guarded' ? 'Только через S Tunnel' : 'Исключения';
   picked.clear(); $('pkSearch').value = '';
   $('picker').classList.remove('hidden');
   $('pkList').innerHTML = '<li class="empty">Загружаю список приложений…</li>';
@@ -191,6 +306,8 @@ const closePicker = () => $('picker').classList.add('hidden');
 $('appsAdd').onclick = () => openPicker('guarded');
 $('exclAdd').onclick = () => openPicker('excluded');
 $('pkClose').onclick = closePicker;
+$('picker').onclick = (e) => { if (e.target === $('picker')) closePicker(); };
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePicker(); });
 $('pkSearch').oninput = renderPicker;
 $('pkAdd').onclick = async () => {
   const entries = installed.filter((a) => picked.has(a.path));
@@ -201,73 +318,63 @@ $('pkAdd').onclick = async () => {
 $('pkFolder').onclick = async () => { const r = await api.appsAddFolder(pickerFor); afterAdd(r, pickerFor); if (!r.errors?.length) closePicker(); };
 $('pkExe').onclick = async () => { const r = await api.appsAddExe(pickerFor); afterAdd(r, pickerFor); if (!r.errors?.length) closePicker(); };
 
+// ---------- обновления ----------
 let upd = { state: 'idle' };
 function renderUpdate(u) {
   upd = u;
-  $('appVersion').textContent = `версия ${u.version}`;
-  const btn = $('updBtn'); btn.disabled = false;
+  $('appVersion').textContent = `Установлена версия ${u.version}`;
+  const btn = $('updBtn');
   const map = {
-    idle: ['Проверяется автоматически при любом подключении', 'Проверить'],
+    idle: ['Проверяется автоматически', 'Проверить'],
     checking: ['Проверяю…', null],
-    latest: ['Установлена последняя версия', 'Проверить'],
+    latest: ['Последняя версия', 'Проверить'],
     available: [`Доступна версия ${u.available}`, 'Скачать'],
     downloading: [`Скачиваю… ${u.percent || 0}%`, null],
-    ready: [`Версия ${u.available} скачана`, 'Установить и перезапустить'],
-    error: [u.error || 'Ошибка', 'Проверить'],
+    ready: [`Версия ${u.available} готова к установке`, 'Установить'],
+    error: [u.error || 'Ошибка', 'Повторить'],
   };
   const [text, label] = map[u.state] || map.idle;
   $('updText').textContent = text;
+  btn.classList.toggle('primary', ['available', 'ready'].includes(u.state));
   if (label) { btn.textContent = label; btn.classList.remove('hidden'); } else btn.classList.add('hidden');
+  // готовое обновление заметно и на главной
+  document.querySelector('.tabs [data-tab="settings"]').classList.toggle('has-update', u.state === 'ready' || u.state === 'available');
 }
 $('updBtn').onclick = () => {
   if (upd.state === 'available') api.updateDownload();
   else if (upd.state === 'ready') api.updateInstall();
   else api.updateCheck();
 };
-api.onUpdate(renderUpdate);
 
+// ---------- журнал ----------
+function addLog(line) {
+  const el = $('log');
+  el.textContent += line + '\n';
+  if (el.textContent.length > 60000) el.textContent = el.textContent.slice(-50000);
+  el.scrollTop = el.scrollHeight;
+}
 $('emergency').onclick = () => api.openEmergency();
 
-api.onState(renderState);
-function renderHealth(h) {
-  const b = $('healthBanner');
-  // точка статуса: зелёная только если туннель включён И все проверки пройдены
-  if (current === 'on' && h) {
-    $('dot').className = `dot ${h.ok ? 'on' : 'warn'}`;
-    $('stateText').textContent = h.pending ? 'Подключено — проверяю защиту…'
-      : h.ok ? 'Защищено — весь трафик через прокси' : 'Подключено, но есть проблема с защитой';
-  }
-  if (current === 'on' && h && h.pending) {
-    b.className = 'banner info';
-    b.textContent = 'Проверяю защиту… Приложения «Только через S Tunnel» получат интернет через несколько секунд, когда все пункты будут проверены.';
-    return;
-  }
-  b.className = 'banner hidden';
-  if (current === 'on' && h && !h.ok && h.problems.length) {
-    b.className = 'banner';
-    b.textContent = '';
-    const t = document.createElement('b'); t.textContent = 'Проблема с защитой — приложения «Только через S Tunnel» отключены от интернета:';
-    const ul = document.createElement('ul');
-    for (const p of h.problems) { const li = document.createElement('li'); li.textContent = p; ul.append(li); }
-    b.append(t, ul); b.classList.remove('hidden');
-  } else b.classList.add('hidden');
-}
-api.onHealth(renderHealth);
+// ---------- события ----------
+api.onState((st) => { lastStatus = st; current = st.state; renderHome(); renderChecks(); });
+api.onHealth((h) => { health = h; renderHome(); });
+api.onUpdate(renderUpdate);
 api.onLog(addLog);
 api.onToast(toast);
 
-api.init().then((d) => {
+api.init().then(async (d) => {
   fillSettings(d.settings);
-  renderState(d.status);
+  lastStatus = d.status; current = d.status.state;
+  health = await api.health().catch(() => null);
+  renderHome(); renderChecks();
   d.log.forEach(addLog);
   renderUpdate(d.update);
   api.appsList('guarded').then((a) => renderApps(a, 'guarded'));
   api.appsList('excluded').then((a) => renderApps(a, 'excluded'));
   if (d.killSwitchLeft) {
-    const b = $('banner');
-    b.textContent = 'Kill switch остался включён после прошлого сбоя — интернет заблокирован. Подключитесь или нажмите «Отключить».';
-    b.classList.remove('hidden');
+    lastStatus = { ...lastStatus, lastError: 'Kill switch остался включён после прошлого сбоя — интернет заблокирован. Нажмите кнопку, чтобы вернуть обычный интернет.' };
     current = 'error';
-    $('toggle').textContent = 'Отключить';
+    renderHome();
   }
+  if (!d.settings.host) showTab('settings');
 });

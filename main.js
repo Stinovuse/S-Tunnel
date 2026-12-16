@@ -117,15 +117,48 @@ tunnel.beforeRestore = () => guard.beforeRestore();
 
 // ---- Часовой пояс прокси ----
 let tzInfo = null; // { iana, win, place, ip }
+const proxyKey = (s) => `${s.host}:${s.port}`;
+function saveTzCache(info) {
+  const s = loadSettings();
+  s.tzCache = { proxy: proxyKey(s), iana: info.iana, win: info.win, place: info.place || '' };
+  saveSettings(s);
+}
 async function applyProxyTimezone() {
   if (!loadSettings().syncTimezone) return;
   tunnel.log('Определяю часовой пояс прокси…');
   const info = await tz.detectProxyTimezone();
-  const win = await tz.applyIana(info.iana);
+  const cache = loadSettings().tzCache;
+  const win = await tz.applyIana(info.iana, cache && cache.iana === info.iana ? cache.win : '');
   tzInfo = { ...info, win };
+  saveTzCache(tzInfo);
   tunnel.log(`Часовой пояс Windows: ${info.iana} (${win})${info.place ? `, как у прокси — ${info.place}` : ''}`);
 }
-tunnel.afterConnect = () => applyProxyTimezone().catch((e) => { tzInfo = { error: e.message }; throw e; });
+// Повторное подключение к тому же прокси: пояс из кэша ставим сразу, одновременно с kill switch
+tunnel.beforeCore = async (settings) => {
+  const s = loadSettings();
+  const c = s.tzCache;
+  if (!s.syncTimezone || !c || c.proxy !== proxyKey(settings) || !c.iana) return;
+  const win = await tz.applyIana(c.iana, c.win);
+  tzInfo = { iana: c.iana, win, place: c.place, cached: true };
+  tunnel.log(`Часовой пояс Windows: ${c.iana} (из прошлого подключения${c.place ? ` — ${c.place}` : ''}), сверяю в фоне`);
+};
+tunnel.afterConnect = async () => {
+  if (tzInfo?.cached) {
+    // сверка с геолокацией — в фоне, подключение не ждёт; если пояс прокси сменился — поставим новый
+    const prev = tzInfo;
+    tz.detectProxyTimezone().then(async (info) => {
+      if (tunnel.state !== 'on' && tunnel.state !== 'connecting') return;
+      if (info.iana !== prev.iana) {
+        tunnel.log(`Пояс прокси изменился: ${prev.iana} → ${info.iana}`);
+        const win = await tz.applyIana(info.iana);
+        tzInfo = { ...info, win };
+      } else tzInfo = { ...info, win: prev.win };
+      saveTzCache(tzInfo);
+    }).catch((e) => tunnel.log(`Сверка часового пояса не удалась (${e.message}), оставляю пояс из прошлого подключения`));
+    return;
+  }
+  return applyProxyTimezone().catch((e) => { tzInfo = { error: e.message }; throw e; });
+};
 tunnel.afterRestore = async () => { await tz.restore(); if (tzInfo && !tzInfo.error) tunnel.log('Часовой пояс Windows возвращён'); tzInfo = null; };
 tunnel.extraChecks = async () => {
   const s0 = loadSettings();
@@ -269,6 +302,7 @@ function createWindow() {
 }
 
 async function doConnect() {
+  tzInfo = null;
   const s = loadSettings();
   if (!s.host || !s.port) { showWindow(); send('toast', 'Укажите адрес и порт прокси'); return; }
   await tunnel.connect({ ...s, password: decryptPassword(s) });

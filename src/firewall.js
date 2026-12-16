@@ -106,6 +106,13 @@ function Add-FwRule([string]$name, [string]$app, [int]$proto, [string]$remote, [
   $r.Enabled = $true
   $fw.Rules.Add($r)
 }
+$PROF = @{ 1 = 'Domain'; 2 = 'Private'; 4 = 'Public' }
+# Политика исходящих для профиля через netsh (быстро, без модуля NetSecurity); входящие не меняем
+function Set-Outbound([int]$v, [string]$out) {
+  $in = if ($fw.BlockAllInboundTraffic($v)) { 'blockinboundalways' } elseif ($fw.DefaultInboundAction($v) -eq 0) { 'blockinbound' } else { 'allowinbound' }
+  $pn = @{ 1 = 'domainprofile'; 2 = 'privateprofile'; 4 = 'publicprofile' }[$v]
+  & netsh.exe advfirewall set $pn firewallpolicy ($in + ',' + $out) | Out-Null
+}
 function Remove-OurRules { foreach ($r in @($fw.Rules)) { if ($r.Grouping -eq '${GROUP}') { $fw.Rules.Remove($r.Name) } } }
 function Restore-State($s) {
   # Файлу не доверяем вслепую: восстанавливаем только допустимые значения.
@@ -113,7 +120,8 @@ function Restore-State($s) {
   foreach ($p in @($s.profiles)) {
     if ($p -and @('Domain','Private','Public') -contains $p.Name -and
         @('Allow','Block','NotConfigured') -contains $p.DefaultOutboundAction) {
-      Set-NetFirewallProfile -Name $p.Name -DefaultOutboundAction $p.DefaultOutboundAction -ErrorAction SilentlyContinue
+      $v = @{ Domain = 1; Private = 2; Public = 4 }[[string]$p.Name]
+      Set-Outbound $v $(if ($p.DefaultOutboundAction -eq 'Block') { 'blockoutbound' } else { 'allowoutbound' })
     }
   }
   $keys = @{}; foreach ($k in @($s.comRules)) { if ($k -is [string] -and $k) { $keys[$k] = $true } }
@@ -147,22 +155,30 @@ async function enable(o) {
   const script = `
 ${STATE_PS}
 ${COM_PS}
+$sw = [Diagnostics.Stopwatch]::StartNew(); $tm = @()
 $svc = Get-Service MpsSvc
 if ($svc.Status -ne 'Running') { throw 'Служба «Брандмауэр Защитника Windows» не запущена (возможно, её отключил сторонний антивирус). Без неё защита от утечек невозможна.' }
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 # Писать в папку состояния могут только Администраторы и SYSTEM
 & icacls.exe $dir /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' 2>&1 | Out-Null
-if (-not (Test-Path $state)) {
-  $profiles = @(Get-NetFirewallProfile -PolicyStore PersistentStore | ForEach-Object {
-    @{ Name = [string]$_.Name; Enabled = [string]$_.Enabled; DefaultOutboundAction = [string]$_.DefaultOutboundAction } })
-  $toDisable = @(@($fw.Rules) | Where-Object { $_.Enabled -and $_.Direction -eq 2 -and $_.Action -eq 1 -and $_.Grouping -ne '${GROUP}' })
+$save = -not (Test-Path $state)
+# Один проход по всем правилам: наши старые правила + разрешающие исходящие, которые надо выключить
+$ours = @(); $toDisable = New-Object System.Collections.ArrayList
+foreach ($r in $fw.Rules) {
+  if ($r.Grouping -eq '${GROUP}') { $ours += $r.Name; continue }
+  if ($save -and $r.Direction -eq 2 -and $r.Action -eq 1 -and $r.Enabled) { [void]$toDisable.Add($r) }
+}
+$tm += ('проход по правилам ' + $sw.ElapsedMilliseconds + ' мс'); $sw.Restart()
+if ($save) {
+  $profiles = @(foreach ($v in 1, 2, 4) { @{ Name = $PROF[$v]; Enabled = [string]$fw.FirewallEnabled($v); DefaultOutboundAction = $(if ($fw.DefaultOutboundAction($v) -eq 0) { 'Block' } else { 'Allow' }) } })
   $keys = @($toDisable | ForEach-Object { RuleKey $_ })
   # Сначала сохраняем состояние, потом меняем — чтобы его всегда можно было восстановить
   (@{ profiles = $profiles; comRules = $keys } | ConvertTo-Json -Depth 4) | Set-Content -Encoding UTF8 -Path $state
   foreach ($r in $toDisable) { $r.Enabled = $false }
+  $tm += ('выключено правил ' + $toDisable.Count + ': ' + $sw.ElapsedMilliseconds + ' мс'); $sw.Restart()
 }
-Remove-OurRules
-Set-NetFirewallProfile -All -Enabled True -DefaultOutboundAction Block
+foreach ($n in $ours) { $fw.Rules.Remove($n) }
+# Сначала разрешающие правила S Tunnel, потом блокировка по умолчанию — ядро не теряет связь с прокси
 Add-FwRule 'STunnel: ядро -> прокси' ${q(o.corePath)} 6 ${q(o.proxyIp)} ${q(String(Number(o.proxyPort)))} '' ''
 Add-FwRule 'STunnel: трафик внутри туннеля' '' 256 '' '' ${q(`${TUN_V4},${TUN_V6}`)} ''
 Add-FwRule 'STunnel: DHCP' '' 17 '' '67' '' '68'
@@ -170,7 +186,10 @@ Add-FwRule 'STunnel: DHCPv6' '' 17 '' '547' '' '546'
 ${o.udp ? `Add-FwRule 'STunnel: ядро -> прокси (UDP)' ${q(o.corePath)} 17 ${q(o.proxyIp)} '' '' ''` : ''}
 ${o.direct ? `Add-FwRule 'STunnel: ядро -> напрямую (исключения)' ${q(o.corePath)} 256 '' '' '' ''` : ''}
 ${o.allowLan ? `Add-FwRule 'STunnel: локальная сеть' '' 256 ${q(LAN.join(','))} '' '' ''` : ''}
-'ok'`;
+& netsh.exe advfirewall set allprofiles state on | Out-Null
+foreach ($v in 1, 2, 4) { Set-Outbound $v 'blockoutbound' }
+$tm += ('правила и профили ' + $sw.ElapsedMilliseconds + ' мс')
+'ok: ' + ($tm -join ', ')`;
   return runPs(script);
 }
 
@@ -360,9 +379,10 @@ async function killSwitchStatus() {
   const r = await runPsFree(`$fw = New-Object -ComObject HNetCfg.FwPolicy2
 $problems = @()
 if ((Get-Service MpsSvc).Status -ne 'Running') { $problems += 'служба брандмауэра Windows остановлена' }
-foreach ($p in @(Get-NetFirewallProfile)) {
-  if (-not $p.Enabled) { $problems += ('брандмауэр выключен (профиль ' + $p.Name + ')') }
-  elseif ([string]$p.DefaultOutboundAction -ne 'Block') { $problems += ('исходящие соединения не заблокированы (профиль ' + $p.Name + ')') }
+foreach ($v in 1, 2, 4) {
+  $pn = @{ 1 = 'Domain'; 2 = 'Private'; 4 = 'Public' }[$v]
+  if (-not $fw.FirewallEnabled($v)) { $problems += ('брандмауэр выключен (профиль ' + $pn + ')') }
+  elseif ($fw.DefaultOutboundAction($v) -ne 0) { $problems += ('исходящие соединения не заблокированы (профиль ' + $pn + ')') }
 }
 $names = @(@($fw.Rules) | Where-Object { $_.Grouping -eq '${GROUP}' -and $_.Enabled } | ForEach-Object { $_.Name })
 foreach ($need in @('STunnel: ядро -> прокси', 'STunnel: трафик внутри туннеля')) {

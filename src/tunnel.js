@@ -41,6 +41,7 @@ class Tunnel extends EventEmitter {
     super();
     this.beforeRestore = null; // async-хук перед снятием kill switch (защита программ)
     this.afterConnect = null;  // async-хук после подключения (часовой пояс прокси)
+    this.beforeCore = null;    // async-хук одновременно с kill switch (часовой пояс из кэша)
     this.afterRestore = null;  // async-хук после отключения (вернуть часовой пояс)
     this.extraChecks = null;   // async () => [{name, ok, detail}] — доп. пункты проверки утечек
     this.corePath = corePath;
@@ -133,7 +134,13 @@ class Tunnel extends EventEmitter {
       // правила брандмауэра и очистка старых адресов туннеля — одновременно
       const cleanup = firewall.cleanupTunAddresses();
       this.fwParams = { corePath: this.corePath, proxyIp, proxyPort: settings.port, allowLan: settings.allowLan, udp: supportsUdp(settings.protocol), direct: (settings.excludedApps || []).length > 0 };
-      await step('kill switch', firewall.enable(this.fwParams));
+      // Kill switch и (если есть в кэше) часовой пояс прокси — одновременно
+      const [ksOut] = await Promise.all([
+        step('kill switch', firewall.enable(this.fwParams)),
+        this.beforeCore ? step('часовой пояс из кэша', this.beforeCore(settings).catch((e) => this.log(`Часовой пояс: ${e.message}`))) : null,
+      ]);
+      const ksLine = String(ksOut || '').split(/\r?\n/).filter(Boolean).pop() || '';
+      if (ksLine.startsWith('ok: ')) this.log(`Kill switch: ${ksLine.slice(4)}`);
 
       const cfg = buildConfig({
         proxyIp, port: settings.port, protocol: settings.protocol, sni: net.isIP(settings.host) ? '' : settings.host,

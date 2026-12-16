@@ -102,6 +102,9 @@ class HealthMonitor extends EventEmitter {
 
       this.lastCheck = Date.now();
       const wasPending = this.pending;
+      if (wasPending && this.tunnel.connectedAt) {
+        this.tunnel.log(`Первая проверка защиты: ${((Date.now() - this.tunnel.connectedAt) / 1000).toFixed(1)} с${bad.length ? ' (с повтором после автоисправления)' : ''}`);
+      }
       this.pending = false;
       this.set(bad.map((r) => `${r.name}: ${r.detail}`), true);
       if (wasPending && !bad.length) this.emit('change', { ok: true, problems: [], notify: false });

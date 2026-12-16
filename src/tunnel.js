@@ -110,14 +110,17 @@ class Tunnel extends EventEmitter {
     this.lastError = '';
     this.setState('connecting');
     const t0 = Date.now();
+    // замер каждого шага — в журнал, чтобы было видно, что тормозит
+    const times = [];
+    const step = async (name, p) => { const t = Date.now(); try { return await p; } finally { times.push(`${name} ${((Date.now() - t) / 1000).toFixed(1)}`); } };
     try {
       if (!fs.existsSync(this.corePath)) throw new Error(`Не найдено ядро: ${this.corePath}`);
-      const [proxyIp, ksActive] = await Promise.all([this.resolveProxy(settings), firewall.isActive()]);
+      const [proxyIp, ksActive] = await step('адрес прокси', Promise.all([this.resolveProxy(settings), firewall.isActive()]));
       this.emit('resolved', proxyIp);
 
       // Запоминаем реальный IP до подключения (только чтобы сравнить в проверках; не показывается и никуда не отправляется)
       if (!ksActive) {
-        const [r4, r6] = await Promise.allSettled([leak.publicIPv4(5000), leak.publicIPv6(2500)]);
+        const [r4, r6] = await step('замер вашего IP', Promise.allSettled([leak.publicIPv4(5000), leak.publicIPv6(2500)]));
         this.real = {
           realIPv4: r4.status === 'fulfilled' ? r4.value : undefined,
           realIPv6: r6.status === 'fulfilled' ? r6.value : undefined,
@@ -130,7 +133,7 @@ class Tunnel extends EventEmitter {
       // правила брандмауэра и очистка старых адресов туннеля — одновременно
       const cleanup = firewall.cleanupTunAddresses();
       this.fwParams = { corePath: this.corePath, proxyIp, proxyPort: settings.port, allowLan: settings.allowLan, udp: supportsUdp(settings.protocol), direct: (settings.excludedApps || []).length > 0 };
-      await firewall.enable(this.fwParams);
+      await step('kill switch', firewall.enable(this.fwParams));
 
       const cfg = buildConfig({
         proxyIp, port: settings.port, protocol: settings.protocol, sni: net.isIP(settings.host) ? '' : settings.host,
@@ -139,16 +142,17 @@ class Tunnel extends EventEmitter {
       });
       this.cfgJson = JSON.stringify(cfg, null, 2); // только в памяти
 
-      await cleanup;
-      await this.spawnCore();
+      await step('очистка адаптера', cleanup);
+      await step('запуск ядра', this.spawnCore());
       this.proxyIp = proxyIp;
       // Сброс старых соединений и часовой пояс прокси — одновременно, ДО статуса «включено»:
       // приложения «Только через S Tunnel» получат сеть, только когда монитор проверит ВСЕ пункты
       await Promise.all([
-        this.resetOldConnections(),
-        this.afterConnect ? this.afterConnect().catch((e) => this.log(`После подключения: ${e.message}`)) : null,
+        step('сброс старых соединений', this.resetOldConnections()),
+        this.afterConnect ? step('часовой пояс', this.afterConnect().catch((e) => this.log(`После подключения: ${e.message}`))) : null,
       ]);
-      this.log(`Туннель поднят за ${((Date.now() - t0) / 1000).toFixed(1)} с, проверяю защиту…`);
+      this.connectedAt = Date.now();
+      this.log(`Туннель поднят за ${((Date.now() - t0) / 1000).toFixed(1)} с (${times.join(' с, ')} с), проверяю защиту…`);
       this.setState('on');
     } catch (e) {
       this.log(`Ошибка: ${e.message}`);

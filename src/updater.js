@@ -15,11 +15,13 @@ const CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
 
 class Updater {
   /** @param {{tunnel, send, log, willAutoConnect?: () => boolean}} o */
-  constructor({ tunnel, send, log, willAutoConnect }) {
+  constructor({ tunnel, send, log, willAutoConnect, onAvailable }) {
     this.tunnel = tunnel;
     this.send = send;
     this.log = log;
     this.willAutoConnect = willAutoConnect || (() => false);
+    this.onAvailable = onAvailable || (() => {});
+    this.notifiedVersion = '';
     this.silentRun = false;  // фоновая проверка: ошибки сети не показываем, а повторяем позже
     this.retries = 0;
     this.status = { state: 'idle', version: app.getVersion(), available: '', percent: 0, error: '' };
@@ -29,7 +31,12 @@ class Updater {
     autoUpdater.autoDownload = false;
     autoUpdater.autoInstallOnAppQuit = false;
     autoUpdater.on('checking-for-update', () => this.set({ state: 'checking', error: '' }));
-    autoUpdater.on('update-available', (i) => { this.set({ state: 'available', available: i.version }); this.log(`Доступна новая версия ${i.version}`); });
+    autoUpdater.on('update-available', (i) => {
+      this.set({ state: 'available', available: i.version });
+      this.log(`Доступна новая версия ${i.version}`);
+      // уведомление — один раз на каждую новую версию
+      if (this.notifiedVersion !== i.version) { this.notifiedVersion = i.version; this.onAvailable(i.version); }
+    });
     autoUpdater.on('update-not-available', () => { this.retries = 0; this.set({ state: 'latest' }); });
     autoUpdater.on('download-progress', (p) => this.set({ state: 'downloading', percent: Math.round(p.percent) }));
     autoUpdater.on('update-downloaded', (i) => { this.set({ state: 'ready', available: i.version }); this.log(`Версия ${i.version} скачана — можно установить`); });

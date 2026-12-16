@@ -28,4 +28,5 @@ contextBridge.exposeInMainWorld('stunnel', {
   onHealth: (cb) => ipcRenderer.on('health', (_e, d) => cb(d)),
   onLog: (cb) => ipcRenderer.on('log', (_e, d) => cb(d)),
   onToast: (cb) => ipcRenderer.on('toast', (_e, d) => cb(d)),
+  onShowTab: (cb) => ipcRenderer.on('show-tab', (_e, d) => cb(d)),
 });

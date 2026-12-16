@@ -18,6 +18,7 @@ const LAN = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.254.0.0/16',
   '224.0.0.0/4', 'fe80::/10', 'ff00::/8'];
 
 const q = (s) => `'${String(s).replace(/'/g, "''")}'`;
+const { complement } = require('./addr');
 const qList = (arr) => arr.map(q).join(',');
 
 // Изменения правил брандмауэра выполняются строго по очереди (runPs).
@@ -113,6 +114,16 @@ function Set-Outbound([int]$v, [string]$out) {
   $pn = @{ 1 = 'domainprofile'; 2 = 'privateprofile'; 4 = 'publicprofile' }[$v]
   & netsh.exe advfirewall set $pn firewallpolicy ($in + ',' + $out) | Out-Null
 }
+function Add-FwBlock([string]$name, [int]$proto, [string]$local, [string]$remote, [string]$rport) {
+  $r = New-Object -ComObject HNetCfg.FWRule
+  $r.Name = $name; $r.Grouping = '${GROUP}'; $r.Direction = 2; $r.Action = 0; $r.Profiles = 0x7FFFFFFF
+  $r.Protocol = $proto
+  if ($rport) { $r.RemotePorts = $rport }
+  $r.LocalAddresses = $local
+  $r.RemoteAddresses = $remote
+  $r.Enabled = $true
+  $fw.Rules.Add($r)
+}
 function Remove-OurRules { foreach ($r in @($fw.Rules)) { if ($r.Grouping -eq '${GROUP}') { $fw.Rules.Remove($r.Name) } } }
 function Restore-State($s) {
   # Файлу не доверяем вслепую: восстанавливаем только допустимые значения.
@@ -149,6 +160,16 @@ function Restore-State($s) {
  * @param {boolean} o.direct    есть приложения-исключения: ядру разрешён прямой выход
  */
 async function enable(o) {
+  // Быстрый способ (без исключений): запрещающие правила «всё мимо туннеля», которые сильнее
+  // любых разрешающих правил других программ — их не нужно выключать по одному
+  // (Windows тратит ~40 мс на каждое: на 178 правил это 7 секунд).
+  // Запрещено: с любого локального адреса, КРОМЕ адресов туннеля, на любой адрес, КРОМЕ
+  // IP прокси (и локальной сети, если она разрешена). DHCP (UDP 67/547) не трогаем.
+  // С исключениями ядру нужен прямой выход куда угодно — тогда прежний способ.
+  const fast = !o.direct;
+  const local = [...complement(4, [TUN_V4, '127.0.0.0/8']), ...complement(6, [TUN_V6, '::1'])].join(',');
+  const remoteEx = [o.proxyIp, ...(o.allowLan ? LAN : [])];
+  const remote = [...complement(4, remoteEx), ...complement(6, remoteEx)].join(',');
   // Исключения работают через ядро (правило process_path -> direct), поэтому прямой выход
   // разрешён только sing-box.exe — программы по-прежнему не могут выйти мимо туннеля сами.
   // UDP-ретранслятор SOCKS5 выдаёт порт динамически: порт не ограничиваем, адрес — только IP прокси.
@@ -161,21 +182,30 @@ if ($svc.Status -ne 'Running') { throw 'Служба «Брандмауэр За
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 # Писать в папку состояния могут только Администраторы и SYSTEM
 & icacls.exe $dir /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' 2>&1 | Out-Null
-$save = -not (Test-Path $state)
+$st = $null
+if (Test-Path $state) { try { $st = Get-Content -Raw -Path $state | ConvertFrom-Json } catch {} }
+$fast = ${o.direct ? '$false' : '$true'}
+# Медленный способ нужен, если ещё не выключали чужие разрешающие правила (в т.ч. при смене режима на ходу)
+$needDisable = (-not $fast) -and -not ($st -and $st.slow)
 # Один проход по всем правилам: наши старые правила + разрешающие исходящие, которые надо выключить
 $ours = @(); $toDisable = New-Object System.Collections.ArrayList
 foreach ($r in $fw.Rules) {
   if ($r.Grouping -eq '${GROUP}') { $ours += $r.Name; continue }
-  if ($save -and $r.Direction -eq 2 -and $r.Action -eq 1 -and $r.Enabled) { [void]$toDisable.Add($r) }
+  if ($needDisable -and $r.Direction -eq 2 -and $r.Action -eq 1 -and $r.Enabled) { [void]$toDisable.Add($r) }
 }
 $tm += ('проход по правилам ' + $sw.ElapsedMilliseconds + ' мс'); $sw.Restart()
-if ($save) {
-  $profiles = @(foreach ($v in 1, 2, 4) { @{ Name = $PROF[$v]; Enabled = [string]$fw.FirewallEnabled($v); DefaultOutboundAction = $(if ($fw.DefaultOutboundAction($v) -eq 0) { 'Block' } else { 'Allow' }) } })
-  $keys = @($toDisable | ForEach-Object { RuleKey $_ })
+if (-not $st -or $needDisable) {
+  if ($st) { $profiles = @($st.profiles); $keys = @($st.comRules) }
+  else {
+    $profiles = @(foreach ($v in 1, 2, 4) { @{ Name = $PROF[$v]; Enabled = [string]$fw.FirewallEnabled($v); DefaultOutboundAction = $(if ($fw.DefaultOutboundAction($v) -eq 0) { 'Block' } else { 'Allow' }) } })
+    $keys = @()
+  }
+  $keys = @($keys | Where-Object { $_ }) + @($toDisable | ForEach-Object { RuleKey $_ })
   # Сначала сохраняем состояние, потом меняем — чтобы его всегда можно было восстановить
-  (@{ profiles = $profiles; comRules = $keys } | ConvertTo-Json -Depth 4) | Set-Content -Encoding UTF8 -Path $state
+  (@{ profiles = $profiles; comRules = $keys; slow = [bool]($needDisable -or ($st -and $st.slow)) } | ConvertTo-Json -Depth 4) | Set-Content -Encoding UTF8 -Path $state
   foreach ($r in $toDisable) { $r.Enabled = $false }
-  $tm += ('выключено правил ' + $toDisable.Count + ': ' + $sw.ElapsedMilliseconds + ' мс'); $sw.Restart()
+  if ($needDisable) { $tm += ('выключено правил ' + $toDisable.Count + ': ' + $sw.ElapsedMilliseconds + ' мс') }
+  $sw.Restart()
 }
 foreach ($n in $ours) { $fw.Rules.Remove($n) }
 # Сначала разрешающие правила S Tunnel, потом блокировка по умолчанию — ядро не теряет связь с прокси
@@ -186,6 +216,12 @@ Add-FwRule 'STunnel: DHCPv6' '' 17 '' '547' '' '546'
 ${o.udp ? `Add-FwRule 'STunnel: ядро -> прокси (UDP)' ${q(o.corePath)} 17 ${q(o.proxyIp)} '' '' ''` : ''}
 ${o.direct ? `Add-FwRule 'STunnel: ядро -> напрямую (исключения)' ${q(o.corePath)} 256 '' '' '' ''` : ''}
 ${o.allowLan ? `Add-FwRule 'STunnel: локальная сеть' '' 256 ${q(LAN.join(','))} '' '' ''` : ''}
+if ($fast) {
+  Add-FwBlock 'STunnel: запрет мимо туннеля (TCP)' 6 ${q(local)} ${q(remote)} ''
+  Add-FwBlock 'STunnel: запрет мимо туннеля (UDP)' 17 ${q(local)} ${q(remote)} '1-66,68-546,548-65535'
+  Add-FwBlock 'STunnel: запрет мимо туннеля (ICMP)' 1 ${q(local)} ${q(remote)} ''
+  Add-FwBlock 'STunnel: запрет мимо туннеля (ICMPv6)' 58 ${q(local)} ${q(remote)} ''
+}
 & netsh.exe advfirewall set allprofiles state on | Out-Null
 foreach ($v in 1, 2, 4) { Set-Outbound $v 'blockoutbound' }
 $tm += ('правила и профили ' + $sw.ElapsedMilliseconds + ' мс')
@@ -385,7 +421,11 @@ foreach ($v in 1, 2, 4) {
   elseif ($fw.DefaultOutboundAction($v) -ne 0) { $problems += ('исходящие соединения не заблокированы (профиль ' + $pn + ')') }
 }
 $names = @(@($fw.Rules) | Where-Object { $_.Grouping -eq '${GROUP}' -and $_.Enabled } | ForEach-Object { $_.Name })
-foreach ($need in @('STunnel: ядро -> прокси', 'STunnel: трафик внутри туннеля')) {
+$blockNames = @(@($fw.Rules) | Where-Object { $_.Grouping -eq '${GROUP}' -and $_.Enabled -and $_.Action -eq 0 } | ForEach-Object { $_.Name })
+$fastMode = $blockNames.Count -gt 0
+$needed = @('STunnel: ядро -> прокси', 'STunnel: трафик внутри туннеля')
+if ($fastMode) { $needed += @('STunnel: запрет мимо туннеля (TCP)', 'STunnel: запрет мимо туннеля (UDP)') }
+foreach ($need in $needed) {
   if ($names -notcontains $need) { $problems += ('нет правила «' + $need + '»') }
 }
 $problems -join '; '`, 30000);

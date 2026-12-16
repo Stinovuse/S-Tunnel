@@ -119,9 +119,10 @@ const winCache = new Map(); // IANA -> Windows ID (на время работы 
  * Сопоставить пояс и сразу поставить его — один вызов PowerShell вместо двух.
  * Если пояс уже стоит (переподключение) — ничего не меняет. Возвращает Windows ID.
  */
-async function applyIana(iana) {
+async function applyIana(iana, knownWin = '') {
   if (!IANA_RE.test(iana)) throw new Error('некорректный часовой пояс');
-  const known = winCache.get(iana) || '';
+  if (knownWin && !/^[A-Za-z0-9 .()+\-]+$/.test(knownWin)) knownWin = '';
+  const known = knownWin || winCache.get(iana) || '';
   const r = await runPs(`${STATE}
 $win = ${q(known)}
 if (-not $win) {

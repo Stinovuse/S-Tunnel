@@ -7,95 +7,142 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header>
-    <div id="dot" class="dot off"></div>
-    <div>
-      <div class="title">S Tunnel</div>
-      <div id="stateText" class="sub">Отключено</div>
-    </div>
-    <button id="toggle" class="primary">Подключить</button>
-  </header>
+  <main>
+    <!-- ГЛАВНАЯ -->
+    <section id="tab-home" class="tab active">
+      <div class="hero">
+        <button id="toggle" class="power off" title="Подключить / отключить">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v8" /><path d="M6.4 6.6a8 8 0 1 0 11.2 0" /></svg>
+        </button>
+        <div id="stateText" class="state">Отключено</div>
+        <div id="stateSub" class="sub">Нажмите, чтобы подключиться</div>
+      </div>
 
-  <div id="banner" class="banner hidden"></div>
-  <div id="healthBanner" class="banner hidden"></div>
+      <div id="banner" class="banner hidden"></div>
+      <div id="healthBanner" class="banner hidden"></div>
 
-  <section>
-    <h2>Прокси</h2>
-    <label>Протокол
-      <select id="protocol">
-        <option value="socks5">SOCKS5 — TCP и UDP (звонки, игры) через прокси</option>
-        <option value="https">HTTPS — канал до прокси зашифрован, без UDP</option>
-        <option value="http">HTTP — без шифрования и без UDP</option>
-      </select>
-    </label>
-    <div id="protoHint" class="muted"></div>
-    <div class="row">
-      <label class="grow">Адрес<input id="host" placeholder="proxy.example.com или 1.2.3.4"></label>
-      <label class="port">Порт<input id="port" type="number" min="1" max="65535"></label>
-    </div>
-    <div class="row">
-      <label class="grow">Логин<input id="username" autocomplete="off"></label>
-      <label class="grow">Пароль<input id="password" type="password" autocomplete="off"></label>
-    </div>
-    <label class="check"><input id="allowLan" type="checkbox"> Разрешить локальную сеть (принтеры, NAS) мимо прокси</label>
-    <label class="check"><input id="syncTimezone" type="checkbox"> Ставить часовой пояс Windows как у прокси (при отключении вернётся ваш)</label>
-    <label class="check"><input id="autoConnect" type="checkbox"> Запускать при входе в Windows и сразу подключаться</label>
-    <details>
-      <summary>Дополнительно</summary>
-      <label>DNS-over-HTTPS сервер (IP, запросы идут через прокси)<input id="dnsServer" placeholder="1.1.1.1"></label>
-    </details>
-    <button id="save">Сохранить</button>
-  </section>
+      <div class="tiles">
+        <button id="tileProt" class="tile">
+          <span class="tlabel">Защита</span>
+          <span id="protValue" class="tvalue">—</span>
+        </button>
+        <button id="tileProto" class="tile">
+          <span class="tlabel">Протокол</span>
+          <span id="protoValue" class="tvalue">—</span>
+        </button>
+      </div>
 
-  <section>
-    <div class="row between"><h2>Проверка утечек <span id="checkedAt" class="muted"></span></h2><button id="test" class="small">Проверить</button></div>
-    <ul id="results"></ul>
-  </section>
+      <div class="card">
+        <div class="row between">
+          <h2>Скорость</h2>
+          <button id="speedBtn" class="small">Проверить</button>
+        </div>
+        <div class="speed">
+          <div class="metric"><span class="mlabel">Загрузка</span><span id="spDown" class="mvalue">—</span><span class="munit">Мбит/с</span></div>
+          <div class="metric"><span class="mlabel">Отдача</span><span id="spUp" class="mvalue">—</span><span class="munit">Мбит/с</span></div>
+          <div class="metric"><span class="mlabel">Пинг</span><span id="spPing" class="mvalue">—</span><span class="munit">мс</span></div>
+        </div>
+        <div id="spBar" class="bar hidden"><div id="spFill"></div></div>
+        <div id="spNote" class="note"></div>
+      </div>
+    </section>
 
-  <section>
-    <div class="row between">
-      <h2>Только через S Tunnel</h2>
-      <button id="appsAdd" class="small">+ Добавить приложение</button>
-    </div>
-    <div class="muted">Эти приложения выходят в интернет только через туннель. Без туннеля у них нет сети, а при запуске они сразу закрываются, даже если S Tunnel закрыт: защита работает как фоновая задача Windows. Блокируется всё приложение: основная программа, вспомогательные процессы и обновления.</div>
-    <div id="guardState" class="muted"></div>
-    <ul id="apps"></ul>
-  </section>
+    <!-- ПРИЛОЖЕНИЯ -->
+    <section id="tab-apps" class="tab">
+      <div class="card">
+        <div class="row between">
+          <div><h2>Только через S Tunnel</h2><div class="note">Без туннеля нет интернета, при запуске закрываются</div></div>
+          <button id="appsAdd" class="small">+ Добавить</button>
+        </div>
+        <div id="guardState" class="note"></div>
+        <ul id="apps" class="list"></ul>
+      </div>
+      <div class="card">
+        <div class="row between">
+          <div><h2>Исключения</h2><div class="note">Идут напрямую, мимо прокси, с вашим IP</div></div>
+          <button id="exclAdd" class="small">+ Добавить</button>
+        </div>
+        <ul id="exclApps" class="list"></ul>
+      </div>
+    </section>
 
-  <section>
-    <div class="row between">
-      <h2>Исключения — без прокси</h2>
-      <button id="exclAdd" class="small">+ Добавить приложение</button>
-    </div>
-    <div class="muted">Эти приложения выходят в интернет напрямую, мимо прокси: сайты и серверы видят ваш обычный IP. Подходит для банков, онлайн-игр с низким пингом, локальных сервисов. Всё остальное по-прежнему идёт через прокси, а kill switch продолжает работать.</div>
-    <ul id="exclApps"></ul>
-  </section>
+    <!-- ПРОВЕРКА -->
+    <section id="tab-check" class="tab">
+      <div class="card">
+        <div class="row between">
+          <div><h2 id="checkTitle">Проверка защиты</h2><div id="checkedAt" class="note">Подключитесь, чтобы проверить</div></div>
+          <button id="test" class="small">Проверить</button>
+        </div>
+        <ul id="results" class="list checks"></ul>
+      </div>
+    </section>
 
-  <section>
-    <div class="row between">
-      <h2>Обновления</h2>
-      <span id="appVersion" class="muted"></span>
-    </div>
-    <div class="row between">
-      <span id="updText" class="muted">Проверяется автоматически при любом подключении</span>
-      <button id="updBtn" class="small">Проверить</button>
-    </div>
-  </section>
+    <!-- НАСТРОЙКИ -->
+    <section id="tab-settings" class="tab">
+      <div class="card">
+        <h2>Прокси</h2>
+        <label>Протокол
+          <select id="protocol">
+            <option value="socks5">SOCKS5 — с UDP (звонки, игры)</option>
+            <option value="https">HTTPS — зашифрованный канал, без UDP</option>
+            <option value="http">HTTP — без шифрования и UDP</option>
+          </select>
+        </label>
+        <div id="protoHint" class="note"></div>
+        <div class="row">
+          <label class="grow">Адрес<input id="host" placeholder="proxy.example.com или 1.2.3.4"></label>
+          <label class="port">Порт<input id="port" type="number" min="1" max="65535"></label>
+        </div>
+        <div class="row">
+          <label class="grow">Логин<input id="username" autocomplete="off"></label>
+          <label class="grow">Пароль<input id="password" type="password" autocomplete="off"></label>
+        </div>
+        <button id="save" class="primary wide">Сохранить</button>
+      </div>
 
-  <section class="logsec">
-    <div class="row between"><h2>Журнал</h2><button id="emergency" class="small link">Аварийное восстановление</button></div>
-    <pre id="log"></pre>
-  </section>
+      <div class="card">
+        <h2>Параметры</h2>
+        <label class="switch"><input id="syncTimezone" type="checkbox"><span>Часовой пояс как у прокси</span></label>
+        <label class="switch"><input id="autoConnect" type="checkbox"><span>Запуск с Windows и автоподключение</span></label>
+        <label class="switch"><input id="allowLan" type="checkbox"><span>Локальная сеть мимо прокси (принтеры, NAS)</span></label>
+        <details>
+          <summary>DNS-сервер</summary>
+          <label>DNS-over-HTTPS (IP, запросы идут через прокси)<input id="dnsServer" placeholder="1.1.1.1"></label>
+        </details>
+      </div>
+
+      <div class="card">
+        <div class="row between">
+          <div><h2>Обновления</h2><div id="updText" class="note">Проверяется автоматически</div></div>
+          <button id="updBtn" class="small">Проверить</button>
+        </div>
+        <div id="appVersion" class="note"></div>
+      </div>
+
+      <details class="card">
+        <summary>Журнал и восстановление</summary>
+        <pre id="log"></pre>
+        <button id="emergency" class="small link">Открыть аварийный скрипт восстановления интернета</button>
+      </details>
+    </section>
+  </main>
+
+  <nav class="tabs">
+    <button data-tab="home" class="active"><svg viewBox="0 0 24 24"><path d="M12 3v8" /><path d="M6.4 6.6a8 8 0 1 0 11.2 0" /></svg>Главная</button>
+    <button data-tab="apps"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5" /><rect x="13" y="4" width="7" height="7" rx="1.5" /><rect x="4" y="13" width="7" height="7" rx="1.5" /><rect x="13" y="13" width="7" height="7" rx="1.5" /></svg>Приложения</button>
+    <button data-tab="check"><svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z" /><path d="M8.5 12l2.5 2.5 4.5-5" /></svg>Проверка<i id="checkBadge" class="badge hidden"></i></button>
+    <button data-tab="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1" /></svg>Настройки</button>
+  </nav>
 
   <div id="picker" class="modal hidden">
     <div class="sheet">
       <div class="row between"><h2 id="pkTitle">Выберите приложения</h2><button id="pkClose" class="small link">Закрыть</button></div>
       <input id="pkSearch" placeholder="Поиск: Telegram, Chrome, Discord…">
-      <ul id="pkList"><li class="empty">Загружаю список приложений…</li></ul>
+      <ul id="pkList" class="list"><li class="empty">Загружаю список приложений…</li></ul>
       <div class="row between pkfoot">
         <div class="row">
-          <button id="pkFolder" class="small">Папка вручную…</button>
-          <button id="pkExe" class="small">Отдельный .exe…</button>
+          <button id="pkFolder" class="small">Папка…</button>
+          <button id="pkExe" class="small">Файл .exe…</button>
         </div>
         <button id="pkAdd" class="primary small" disabled>Добавить</button>
       </div>

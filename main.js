@@ -244,7 +244,7 @@ function showWindow() {
 
 function createWindow() {
   win = new BrowserWindow({
-    width: 520, height: 760, minWidth: 460, minHeight: 600,
+    width: 460, height: 720, minWidth: 420, minHeight: 600,
     title: 'S Tunnel', autoHideMenuBar: true, backgroundColor: '#0f1115',
     icon: path.join(__dirname, 'assets', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
@@ -421,6 +421,35 @@ ipcMain.handle('connect', () => doConnect());
 ipcMain.handle('disconnect', () => doDisconnect());
 ipcMain.handle('leak-test', () => tunnel.state === 'on' ? health.check() : []);
 ipcMain.handle('health', () => health.snapshot());
+
+// ---- Проверка скорости ----
+const speedtest = require('./src/speedtest');
+let speedAbort = null;
+ipcMain.handle('speed-test', async () => {
+  if (speedAbort) return { error: 'Проверка уже идёт' };
+  if (['connecting', 'broken', 'error'].includes(tunnel.state)) return { error: 'Сейчас нет интернета: туннель подключается или заблокирован' };
+  speedAbort = new AbortController();
+  const via = tunnel.state === 'on' ? 'proxy' : 'direct';
+  // если туннель упадёт во время замера — прерываем, чтобы не мерить мусор
+  const onState = (st) => { if (st.state !== (via === 'proxy' ? 'on' : 'off')) speedAbort?.abort(); };
+  tunnel.on('state', onState);
+  try {
+    const r = await speedtest.run((p) => send('speed', { ...p, via }), speedAbort.signal);
+    tunnel.log(`Скорость (${via === 'proxy' ? 'через прокси' : 'напрямую'}): ↓ ${r.download.toFixed(1)} Мбит/с, ↑ ${r.upload.toFixed(1)} Мбит/с, пинг ${r.ping} мс`);
+    return { ...r, via, at: Date.now() };
+  } catch (e) {
+    return { error: speedAbort.signal.aborted ? 'Проверка прервана' : `Не удалось измерить скорость: ${e.message}` };
+  } finally {
+    tunnel.off('state', onState);
+    speedAbort = null;
+  }
+});
+ipcMain.handle('speed-cancel', () => { speedAbort?.abort(); });
+// IP и город прокси для главного экрана
+ipcMain.handle('proxy-info', () => ({
+  ip: (tunnel.leakResults || []).find((r) => r.key === 'ipv4' && r.ok)?.value || '',
+  place: tzInfo && !tzInfo.error ? (tzInfo.place || '') : '',
+}));
 ipcMain.handle('update-check', () => updater.check());
 ipcMain.handle('update-download', () => updater.download());
 ipcMain.handle('update-install', () => updater.install(() => {

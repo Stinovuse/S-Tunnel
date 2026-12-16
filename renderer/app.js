@@ -109,10 +109,10 @@ function renderHome() {
   // плитка «Защита» и значок на вкладке
   const pv = $('protValue');
   const res = lastStatus.leakResults || [];
-  const bad = res.filter((r) => !r.ok).length;
+  const { total, bad } = tally(res);
   if (current !== 'on') { pv.textContent = current === 'off' ? 'Выключена' : 'Сеть заблокирована'; pv.className = 'tvalue' + (current === 'off' ? '' : ' warn'); }
   else if (!h || h.pending || !res.length) { pv.textContent = 'Проверка…'; pv.className = 'tvalue'; }
-  else if (!bad) { pv.textContent = `✔ ${res.length} из ${res.length}`; pv.className = 'tvalue ok'; }
+  else if (!bad) { pv.textContent = `✔ ${total} из ${total}`; pv.className = 'tvalue ok'; }
   else { pv.textContent = `✖ ${bad} ${plural(bad, 'проблема', 'проблемы', 'проблем')}`; pv.className = 'tvalue bad'; }
   $('checkBadge').classList.toggle('hidden', !(current === 'on' && h && !h.ok && !h.pending && h.problems.length));
 
@@ -127,6 +127,15 @@ function renderHome() {
     more.onclick = () => showTab('check');
     hb.append(' ', more);
   } else hb.className = 'banner hidden';
+}
+
+// Пункты проверки: все проверки обхода туннеля (по каждому адаптеру) считаются одним пунктом
+function tally(res) {
+  const bypass = res.filter((r) => r.key === 'bypass');
+  const rest = res.filter((r) => r.key !== 'bypass');
+  const total = rest.length + (bypass.length ? 1 : 0);
+  const bad = rest.filter((r) => !r.ok).length + (bypass.some((r) => !r.ok) ? 1 : 0);
+  return { total, bad };
 }
 
 // ---------- проверка ----------
@@ -150,8 +159,9 @@ function renderChecks() {
     return;
   }
   const bad = res.filter((r) => !r.ok);
-  $('checkTitle').textContent = bad.length ? `Проблем: ${bad.length}` : 'Всё в порядке';
-  $('checkedAt').textContent = `${res.length - bad.length} из ${res.length} пройдено${at ? ' · ' + new Date(at).toLocaleTimeString() : ''}`;
+  const tl = tally(res);
+  $('checkTitle').textContent = tl.bad ? `Проблем: ${tl.bad}` : 'Всё в порядке';
+  $('checkedAt').textContent = `${tl.total - tl.bad} из ${tl.total} пройдено${at ? ' · ' + new Date(at).toLocaleTimeString() : ''}`;
 
   const order = (r) => { const i = KEY_ORDER.indexOf(r.key); return i < 0 ? 99 : i; };
   // проблемы — наверху, с подробностями
@@ -164,7 +174,8 @@ function renderChecks() {
   for (const r of rest) {
     ul.append(checkRow(r));
     if (r.key === 'udp' && bypass.length) {
-      ul.append(checkRow({ ok: true, name: 'Обход туннеля', detail: `заблокирован на всех адаптерах (${bypass.length} ${plural(bypass.length, 'проверка', 'проверки', 'проверок')})` }));
+      const ad = new Set(bypass.map((r) => r.name.replace(/^[^(]*\(/, '').replace(/(, IPv[46])?\)$/, '')));
+      ul.append(checkRow({ ok: true, name: 'Обход туннеля', detail: `заблокирован на всех сетевых адаптерах: ${[...ad].join(', ')}` }));
     }
   }
   if (bypass.length && !rest.some((r) => r.key === 'udp')) {

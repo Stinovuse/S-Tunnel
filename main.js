@@ -76,6 +76,17 @@ const updater = new Updater({
   log: (l) => tunnel.log(l),
   // автоподключение при запуске (или переподключение после обновления) — проверим уже через туннель
   willAutoConnect: () => { const s = loadSettings(); return !!s.host && (s.autoConnect || afterUpdateReconnect); },
+  onAvailable: (version) => {
+    updateTray();
+    if (!Notification.isSupported()) return;
+    const n = new Notification({
+      title: `Доступна новая версия S Tunnel ${version}`,
+      body: `У вас ${app.getVersion()}. Нажмите, чтобы открыть и обновить.`,
+      icon: path.join(__dirname, 'assets', 'icon.png'),
+    });
+    n.on('click', () => { showWindow(); send('show-tab', 'settings'); });
+    n.show();
+  },
 });
 
 // ---- «Только через S Tunnel» ----
@@ -231,6 +242,8 @@ function updateTray(state = tunnel.state) {
     { label: 'Подключить', enabled: state !== 'on' && state !== 'connecting', click: () => doConnect() },
     { label: 'Отключить (вернуть обычный интернет)', enabled: state !== 'off', click: () => doDisconnect() },
     { type: 'separator' },
+    ...(updater.status.state === 'available'
+      ? [{ label: `Доступно обновление ${updater.status.available}`, click: () => { showWindow(); send('show-tab', 'settings'); } }] : []),
     ...(updater.status.state === 'ready'
       ? [{ label: `Установить обновление ${updater.status.available}`, click: showWindow }] : []),
     { label: 'Выход', click: () => { quitting = true; app.quit(); } },

@@ -361,6 +361,7 @@ api.onHealth((h) => { health = h; renderHome(); });
 api.onUpdate(renderUpdate);
 api.onLog(addLog);
 api.onToast(toast);
+api.onShowTab(showTab);
 
 api.init().then(async (d) => {
   fillSettings(d.settings);

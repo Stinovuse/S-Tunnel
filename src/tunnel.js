@@ -10,6 +10,7 @@ const net = require('net');
 const { buildConfig, supportsUdp } = require('./core-config');
 const firewall = require('./firewall');
 const leak = require('./leakcheck');
+const session = require('./session');
 
 const MAX_RESTARTS = 5;
 
@@ -102,6 +103,7 @@ class Tunnel extends EventEmitter {
   async connect(settings, opts = {}) {
     if (this.state === 'connecting') return;
     if (this.state === 'on' && !opts.force) return;
+    session.end();
     this.gen += 1;
     this.killCore();
     this.settings = settings;
@@ -130,6 +132,7 @@ class Tunnel extends EventEmitter {
         this.prints.add(this.real.realIPv6);
       }
 
+      session.begin(); // с этого момента запросы проверок принадлежат этому подключению
       this.log('Включаю kill switch (Windows Firewall)…');
       // правила брандмауэра и очистка старых адресов туннеля — одновременно
       const cleanup = firewall.cleanupTunAddresses();
@@ -262,6 +265,8 @@ class Tunnel extends EventEmitter {
    */
   async runLeakTest({ quiet = false, publish = true } = {}) {
     if (!quiet) this.log('Проверяю утечки…');
+    const gen = this.gen;
+    const stale = () => gen !== this.gen || this.state !== 'on';
     const results = await leak.runAll(this.real, {
       isRealIp: (ip) => this.prints.has(ip),
       realKnown: this.prints.known,
@@ -272,6 +277,8 @@ class Tunnel extends EventEmitter {
     if (this.extraChecks) {
       try { results.push(...(await this.extraChecks())); } catch {}
     }
+    // Пока шла проверка, туннель отключили или переподключили — результат устарел, не пишем и не используем
+    if (stale()) return null;
     const prev = new Map((this.leakResults || []).map((r) => [r.name, r]));
     for (const r of results) {
       const old = prev.get(r.name);
@@ -287,6 +294,7 @@ class Tunnel extends EventEmitter {
 
   /** Остановить ядро, но оставить kill switch (используется при установке обновления). */
   suspend() {
+    session.end();
     this.stopping = true;
     this.gen += 1;
     this.killCore();
@@ -302,6 +310,7 @@ class Tunnel extends EventEmitter {
   }
 
   async _disconnect() {
+    session.end(); // сначала обрываем запросы этого подключения, потом снимаем kill switch
     this.cfgJson = '';
     this.stopping = true;
     this.gen += 1;

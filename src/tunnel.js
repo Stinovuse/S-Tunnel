@@ -193,7 +193,10 @@ class Tunnel extends EventEmitter {
           // не показываем пароль, если он вдруг попадёт в лог
           const clean = line.replace(/\x1b\[[0-9;]*m/g, '');
           const safe = this.settings?.password ? clean.split(this.settings.password).join('***') : clean;
-          this.log(safe);
+          // Записи ядра о каждом соединении и DNS-запросе (INFO/DEBUG) в журнал не пишем —
+          // они за минуты вытесняли из него всё важное. Остаются запуск ядра, WARN, ERROR, FATAL.
+          const noisy = /\b(INFO|DEBUG|TRACE)\b/.test(safe) && !/sing-box started|started at|default interface/.test(safe);
+          if (!noisy) this.log(safe.replace(/^[+-]\d{4} \d{4}-\d\d-\d\d \d\d:\d\d:\d\d /, ''));
           if (/FATAL/.test(safe)) fatal = safe.replace(/^.*FATAL\S*\s*(\[\d+\]\s*)?/, '');
           if (!started && /sing-box started/i.test(line)) { started = true; clearTimeout(timer); this.wipeConfig(); resolve(); }
         }

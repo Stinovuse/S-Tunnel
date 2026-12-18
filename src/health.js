@@ -69,7 +69,7 @@ class HealthMonitor extends EventEmitter {
     this.running = true;
     try {
       let results = await this.tunnel.runLeakTest({ quiet: true, publish: false });
-      if (this.tunnel.state !== 'on') return this.problems;
+      if (!results || this.tunnel.state !== 'on') return this.problems;
 
       let bad = results.filter((r) => !r.ok);
       if (bad.length) {
@@ -83,7 +83,7 @@ class HealthMonitor extends EventEmitter {
         await wait(3000);
         if (this.tunnel.state !== 'on') return this.problems;
         results = await this.tunnel.runLeakTest({ quiet: true, publish: false });
-        if (this.tunnel.state !== 'on') return this.problems;
+        if (!results || this.tunnel.state !== 'on') return this.problems;
         bad = results.filter((r) => !r.ok);
       }
 

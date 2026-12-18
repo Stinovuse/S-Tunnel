@@ -5,6 +5,7 @@
 // Исходный пояс хранится в C:\ProgramData\STunnel\timezone.json (только для администраторов),
 // поэтому его восстановит и S Tunnel после сбоя, и аварийный скрипт.
 const { runPsFree: runPs } = require('./firewall');
+const session = require('./session');
 
 const q = (s) => `'${String(s).replace(/'/g, "''")}'`;
 const IANA_RE = /^[A-Za-z_]+(\/[A-Za-z0-9_+\-]+){0,2}$|^UTC$/;
@@ -29,7 +30,7 @@ const FALLBACK = {
 };
 
 async function getJson(url) {
-  const r = await fetch(url, { signal: AbortSignal.timeout(7000), headers: { Accept: 'application/json' } });
+  const r = await fetch(url, { signal: session.signal(7000), headers: { Accept: 'application/json' } });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.json();
 }

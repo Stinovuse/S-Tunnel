@@ -146,15 +146,17 @@ tunnel.afterConnect = async () => {
   if (tzInfo?.cached) {
     // сверка с геолокацией — в фоне, подключение не ждёт; если пояс прокси сменился — поставим новый
     const prev = tzInfo;
+    const gen = tunnel.gen;
     tz.detectProxyTimezone().then(async (info) => {
-      if (tunnel.state !== 'on' && tunnel.state !== 'connecting') return;
+      // ответ от прошлого подключения (туннель уже отключили/переподключили) — не верим ему
+      if (gen !== tunnel.gen || !['on', 'connecting'].includes(tunnel.state)) return;
       if (info.iana !== prev.iana) {
         tunnel.log(`Пояс прокси изменился: ${prev.iana} → ${info.iana}`);
         const win = await tz.applyIana(info.iana);
         tzInfo = { ...info, win };
       } else tzInfo = { ...info, win: prev.win };
       saveTzCache(tzInfo);
-    }).catch((e) => tunnel.log(`Сверка часового пояса не удалась (${e.message}), оставляю пояс из прошлого подключения`));
+    }).catch((e) => { if (gen === tunnel.gen) tunnel.log(`Сверка часового пояса не удалась (${e.message}), оставляю пояс из прошлого подключения`); });
     return;
   }
   return applyProxyTimezone().catch((e) => { tzInfo = { error: e.message }; throw e; });

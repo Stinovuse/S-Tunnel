@@ -5,11 +5,12 @@ const net = require('net');
 const dgram = require('dgram');
 const dns = require('dns');
 const { TUN_V4, TUN_V6 } = require('./core-config');
+const session = require('./session');
 // DNS-сервер, который Windows видит на адаптере туннеля (следующий адрес после TUN_V4)
 const TUN_DNS = TUN_V4.replace(/\.(\d+)$/, (m, d) => `.${+d + 1}`);
 
 async function getText(url, ms = 8000) {
-  const r = await fetch(url, { signal: AbortSignal.timeout(ms), cache: 'no-store' });
+  const r = await fetch(url, { signal: session.signal(ms), cache: 'no-store' });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return (await r.text()).trim();
 }
@@ -141,6 +142,8 @@ function stunMappedIp(host, port, ms = 4000) {
       err ? reject(err) : resolve(ip);
     };
     const t = setTimeout(() => done(new Error('нет ответа')), ms);
+    const sess = session.current();
+    if (sess) { if (sess.aborted) return done(new Error('туннель отключён')); sess.addEventListener('abort', () => done(new Error('туннель отключён')), { once: true }); }
     sock.on('error', (e) => done(e));
     sock.on('message', (msg) => {
       if (msg.length < 20 || msg.readUInt16BE(0) !== 0x0101 || !msg.subarray(8, 20).equals(tid)) return;

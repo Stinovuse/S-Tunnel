@@ -111,3 +111,23 @@ label.pickrow > div { display:flex; flex-direction:column; min-width:0; }
 
 .toast { position:fixed; left:50%; bottom:76px; transform:translateX(-50%); background:#2a2f3a; padding:8px 16px; border-radius:8px; box-shadow:0 4px 20px #0008; max-width:90%; text-align:center; z-index:20; }
 .tabs button.has-update::after { content:""; position:absolute; top:5px; left:calc(50% + 6px); width:8px; height:8px; border-radius:50%; background:var(--accent); }
+
+/* «Обход блокировок» */
+.tlabel .dot { margin-left:4px; vertical-align:middle; }
+.dot { display:inline-block; width:7px; height:7px; border-radius:50%; background:#4a5266; margin-right:6px; flex:none; }
+.dot.on { background:var(--ok); box-shadow:0 0 6px #22c55e88; }
+.dot.warn { background:var(--warn); }
+.dot.busy { background:var(--accent); animation:bpPulse 1s infinite; }
+@keyframes bpPulse { 50% { opacity:.35; } }
+#bypass .sheet { overflow:auto; }
+#bypass .hint { margin:0; font-size:12px; color:var(--muted, #8b93a7); line-height:1.4; }
+.switch.big { font-weight:600; font-size:14px; }
+.switch.nomargin { margin-top:0; }
+.bpitem { border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
+.bpname { display:flex; align-items:center; font-size:13px; font-weight:600; color:var(--text); }
+.bpinfo { font-size:12px; color:var(--muted, #8b93a7); line-height:1.4; }
+.bpline { margin-top:8px; }
+#bpStrategy { max-width:60%; background:#1b1f29; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:4px 6px; font-size:12px; }
+.bpbusy { font-size:12px; color:var(--accent); }
+.bperr { font-size:12px; color:var(--warn); line-height:1.4; }
+.bperr button { display:block; margin-top:6px; }

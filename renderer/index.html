@@ -30,6 +30,10 @@
           <span class="tlabel">Протокол</span>
           <span id="protoValue" class="tvalue">—</span>
         </button>
+        <button id="tileByp" class="tile" title="Discord, YouTube и Telegram без прокси (zapret + TG WS Proxy)">
+          <span class="tlabel">Обход <i id="bypDot" class="dot"></i></span>
+          <span id="bypValue" class="tvalue">Выкл</span>
+        </button>
       </div>
 
       <div class="card">
@@ -145,6 +149,49 @@
           <button id="pkExe" class="small">Файл .exe…</button>
         </div>
         <button id="pkAdd" class="primary small" disabled>Добавить</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="bypass" class="modal hidden">
+    <div class="sheet">
+      <div class="row between"><h2>Обход блокировок</h2><button id="bpClose" class="small link">Закрыть</button></div>
+      <p class="hint">Discord, YouTube и Telegram без прокси — встроенные утилиты zapret и TG WS Proxy (Flowseal). S Tunnel сам их скачивает, запускает и обновляет.</p>
+      <label class="switch big"><span>Включить обход</span><input id="bpEnabled" type="checkbox"></label>
+      <div id="bpBusy" class="bpbusy hidden"></div>
+      <div id="bpError" class="bperr hidden"></div>
+
+      <div class="bpitem">
+        <div class="row between">
+          <div><div class="bpname"><i id="bpZDot" class="dot"></i>Discord и YouTube</div><div id="bpZInfo" class="bpinfo">zapret</div></div>
+          <label class="switch nomargin"><input id="bpZapret" type="checkbox"></label>
+        </div>
+        <div class="row between bpline">
+          <span class="bpinfo">Стратегия</span>
+          <select id="bpStrategy"></select>
+        </div>
+      </div>
+
+      <div class="bpitem">
+        <div class="row between">
+          <div><div class="bpname"><i id="bpTDot" class="dot"></i>Telegram</div><div id="bpTInfo" class="bpinfo">TG WS Proxy</div></div>
+          <label class="switch nomargin"><input id="bpTg" type="checkbox"></label>
+        </div>
+        <div class="bpinfo bpline">В Telegram: Настройки → Продвинутые → Тип соединения → Прокси MTProto, 127.0.0.1, порт 1443, секрет — из окна TG WS Proxy.</div>
+      </div>
+
+      <label class="switch"><span>Пауза zapret, пока включён туннель</span><input id="bpPause" type="checkbox"></label>
+      <label class="switch"><span>Обновлять автоматически</span><input id="bpAuto" type="checkbox"></label>
+      <div id="bpLegacy" class="bperr hidden">Найден автозапуск старой программы ZapretTgManager — два zapret одновременно мешают друг другу. <button id="bpLegacyOff" class="small">Отключить его</button></div>
+      <div class="row between pkfoot">
+        <div class="row">
+          <button id="bpUpdate" class="small">Обновить</button>
+          <button id="bpTests" class="small">Тесты стратегий</button>
+        </div>
+        <div class="row">
+          <button id="bpDefender" class="small" title="Добавить папку утилит в исключения Защитника Windows (WinDivert часто даёт ложное срабатывание)">Защитник…</button>
+          <button id="bpFolder" class="small">Папка</button>
+        </div>
       </div>
     </div>
   </div>

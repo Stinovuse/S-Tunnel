@@ -390,3 +390,93 @@ api.init().then(async (d) => {
   }
   if (!d.settings.host) showTab('settings');
 });
+
+// ---------- «Обход блокировок» (zapret + TG WS Proxy) ----------
+let byp = null;
+function renderBypass(st) {
+  if (!st) return;
+  byp = st;
+  const c = st.cfg || {};
+  const wantZ = c.enabled && c.zapret, wantT = c.enabled && c.tg;
+  const okZ = !wantZ || st.zapret || st.paused, okT = !wantT || st.tg;
+  // плитка
+  const dot = $('bypDot'), val = $('bypValue');
+  dot.className = 'dot';
+  val.className = 'tvalue';
+  if (st.busy) { dot.classList.add('busy'); val.textContent = 'Работаю…'; }
+  else if (!c.enabled) { val.textContent = 'Выкл'; }
+  else if (okZ && okT) {
+    dot.classList.add('on'); val.classList.add('ok');
+    val.textContent = st.paused && !wantT ? 'Пауза' : (st.paused ? 'Вкл · TG' : 'Вкл');
+  } else { dot.classList.add('warn'); val.classList.add('warn'); val.textContent = 'Частично'; }
+
+  // панель
+  if (document.activeElement !== $('bpEnabled')) $('bpEnabled').checked = !!c.enabled;
+  $('bpZapret').checked = !!c.zapret;
+  $('bpTg').checked = !!c.tg;
+  $('bpPause').checked = c.pauseWithTunnel !== false;
+  $('bpAuto').checked = c.autoUpdate !== false;
+  $('bpBusy').textContent = st.busy || '';
+  $('bpBusy').classList.toggle('hidden', !st.busy);
+  $('bpError').textContent = st.error || '';
+  $('bpError').classList.toggle('hidden', !st.error);
+  const dis = !!st.busy;
+  ['bpEnabled', 'bpZapret', 'bpTg', 'bpStrategy', 'bpUpdate'].forEach((id) => { $(id).disabled = dis; });
+
+  const zd = $('bpZDot'), td = $('bpTDot');
+  zd.className = 'dot' + (st.zapret ? ' on' : (wantZ && st.paused ? '' : (wantZ ? ' warn' : '')));
+  td.className = 'dot' + (st.tg ? ' on' : (wantT ? ' warn' : ''));
+  const zv = c.zapretVersion ? `zapret ${c.zapretVersion}` : 'zapret';
+  $('bpZInfo').textContent = !st.zapretInstalled ? `${zv} · скачается при включении`
+    : st.zapret ? `${zv} · работает${st.service ? ' (служба)' : ''}`
+    : st.paused ? `${zv} · пауза: трафик и так идёт через прокси` : `${zv} · выключен`;
+  const tv = c.tgVersion ? `TG WS Proxy ${c.tgVersion}` : 'TG WS Proxy';
+  $('bpTInfo').textContent = !st.tgInstalled ? `${tv} · скачается при включении`
+    : st.tg ? `${tv} · работает · 127.0.0.1:1443` : `${tv} · выключен`;
+
+  const sel = $('bpStrategy');
+  const list = st.strategies || [];
+  const key = list.join('|') + '#' + c.strategy;
+  if (sel.dataset.key !== key) {
+    sel.dataset.key = key;
+    sel.innerHTML = '';
+    if (!list.length) sel.append(new Option('после установки', ''));
+    for (const n of list) sel.append(new Option(n.replace(/\.bat$/i, ''), n, false, n === c.strategy));
+  }
+  sel.disabled = dis || !list.length || st.service;
+  sel.title = st.service ? 'zapret установлен службой — стратегия задаётся в service.bat' : '';
+}
+
+async function bypassCall(fn, okMsg) {
+  try { const r = await fn(); if (r && r.cfg) renderBypass(r); if (okMsg) toast(okMsg); }
+  catch (e) { toast(cleanErr(e)); api.bypassStatus().then(renderBypass).catch(() => {}); }
+}
+async function openBypass() {
+  $('bypass').classList.remove('hidden');
+  api.bypassStatus().then(renderBypass).catch(() => {});
+  $('bpLegacy').classList.toggle('hidden', !(await api.bypassLegacy().catch(() => false)));
+}
+const closeBypass = () => $('bypass').classList.add('hidden');
+$('tileByp').onclick = openBypass;
+$('bpClose').onclick = closeBypass;
+$('bypass').onclick = (e) => { if (e.target === $('bypass')) closeBypass(); };
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeBypass(); });
+
+$('bpEnabled').onchange = (e) => bypassCall(() => api.bypassSet({ enabled: e.target.checked }));
+$('bpZapret').onchange = (e) => bypassCall(() => api.bypassSet({ zapret: e.target.checked }));
+$('bpTg').onchange = (e) => bypassCall(() => api.bypassSet({ tg: e.target.checked }));
+$('bpPause').onchange = (e) => bypassCall(() => api.bypassSet({ pauseWithTunnel: e.target.checked }));
+$('bpAuto').onchange = (e) => bypassCall(() => api.bypassSet({ autoUpdate: e.target.checked }));
+$('bpStrategy').onchange = (e) => { if (e.target.value) bypassCall(() => api.bypassStrategy(e.target.value), 'Стратегия применена'); };
+$('bpUpdate').onclick = () => bypassCall(async () => {
+  const r = await api.bypassUpdate();
+  const u = r.updates || {};
+  toast(u.zapret || u.tg ? `Обновлено: ${[u.zapret && `zapret ${u.zapret}`, u.tg && `TG WS Proxy ${u.tg}`].filter(Boolean).join(', ')}` : 'Обновлений нет');
+  return r;
+});
+$('bpTests').onclick = () => bypassCall(() => api.bypassTests());
+$('bpFolder').onclick = () => bypassCall(() => api.bypassFolder());
+$('bpDefender').onclick = () => bypassCall(() => api.bypassDefender(), 'Папка добавлена в исключения Защитника');
+$('bpLegacyOff').onclick = () => bypassCall(async () => { await api.bypassLegacyRemove(); $('bpLegacy').classList.add('hidden'); }, 'Автозапуск старой программы отключён');
+api.onBypass(renderBypass);
+api.bypassStatus().then(renderBypass).catch(() => {});

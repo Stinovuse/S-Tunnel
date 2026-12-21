@@ -9,6 +9,7 @@ const tz = require('./src/timezone');
 const { Updater } = require('./src/updater');
 const { HealthMonitor } = require('./src/health');
 const { AppGuard } = require('./src/appguard');
+const { Bypass, TG_EXE } = require('./src/bypass');
 const { validateAppPath, validateAppDir, validatePfn, lc } = require('./src/appscan');
 
 if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
@@ -25,12 +26,15 @@ const emergencyScript = app.isPackaged
 const DEFAULTS = {
   host: '', port: 8080, protocol: 'http', username: '', passwordEnc: '',
   allowLan: false, dnsServer: '1.1.1.1', autoConnect: false, cachedIp: '', guardedApps: [], excludedApps: [], syncTimezone: true,
+  bypass: {},
 };
+const BYPASS_DEFAULTS = { enabled: false, zapret: true, tg: true, strategy: 'general.bat', pauseWithTunnel: true, autoUpdate: true,
+  zapretVersion: '', tgVersion: '', lastCheck: 0 };
 
 function loadSettings() {
   let s;
   try { s = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(settingsPath, 'utf8')) }; }
-  catch { return { ...DEFAULTS }; }
+  catch { return { ...DEFAULTS, bypass: { ...BYPASS_DEFAULTS } }; }
   // миграция со старой версии, где был флажок tls
   if ('tls' in s) { if (!PROTOCOLS.includes(s.protocol) || s.protocol === 'http') s.protocol = s.tls ? 'https' : 'http'; delete s.tls; }
   if (!PROTOCOLS.includes(s.protocol)) s.protocol = 'http';
@@ -41,6 +45,7 @@ function loadSettings() {
     .filter((a) => !validateEntry(a));
   s.guardedApps = clean(s.guardedApps);
   s.excludedApps = clean(s.excludedApps);
+  s.bypass = { ...BYPASS_DEFAULTS, ...(s.bypass && typeof s.bypass === 'object' ? s.bypass : {}) };
   return s;
 }
 function validateEntry(e) {
@@ -90,13 +95,25 @@ const updater = new Updater({
 });
 
 // ---- «Только через S Tunnel» ----
+// Если Telegram работает только через S Tunnel, TG WS Proxy (через него Telegram ходит в сеть по
+// 127.0.0.1) получает ту же защиту — иначе при выключенном туннеле Telegram выходил бы напрямую.
+const TELEGRAM_RE = /telegram|ayugram|kotatogram|64gram|unigram/i;
+function guardedWithCompanions() {
+  const s = loadSettings();
+  const list = s.guardedApps;
+  if (list.some((a) => TELEGRAM_RE.test(`${a.name} ${a.path}`))) {
+    return [...list, { type: 'exe', path: TG_EXE, name: 'TG WS Proxy (для Telegram)' }];
+  }
+  return list;
+}
+
 const lastNotified = new Map();
 const guard = new AppGuard({
   guardScript: app.isPackaged
     ? path.join(process.resourcesPath, 'scripts', 'guard.ps1')
     : path.join(__dirname, 'scripts', 'guard.ps1'),
   log: (l) => tunnel.log(l),
-  getApps: () => loadSettings().guardedApps,
+  getApps: () => guardedWithCompanions(),
   onBlocked: (a) => {
     tunnel.log(`Закрыто приложение ${a.name}: туннель не подключён или проверка защиты не пройдена`);
     const now = Date.now();
@@ -198,6 +215,23 @@ tunnel.on('log', (line) => {
   send('log', l);
 });
 tunnel.on('state', (st) => { send('state', st); updateTray(st.state); });
+
+// ---- «Обход блокировок»: zapret (Discord, YouTube) + TG WS Proxy (Telegram) ----
+const bypass = new Bypass({
+  getCfg: () => loadSettings().bypass,
+  setCfg: (patch) => { const s = loadSettings(); s.bypass = { ...s.bypass, ...patch }; saveSettings(s); },
+  log: (l) => tunnel.log(l),
+  tunnelState: () => tunnel.state,
+  hasExclusions: () => loadSettings().excludedApps.length > 0,
+});
+bypass.on('status', (st) => send('bypass', st));
+// туннель включился/выключился — ставим zapret на паузу или возвращаем
+let bypassLastTunnel = 'off';
+tunnel.on('state', (st) => {
+  const on = st.state === 'on', was = bypassLastTunnel === 'on';
+  if (['on', 'off'].includes(st.state)) bypassLastTunnel = st.state;
+  if (on !== was && ['on', 'off'].includes(st.state) && loadSettings().bypass.enabled) bypass.apply().catch(() => {});
+});
 
 // ---- Постоянный контроль: все пункты проверки каждые 30 с ----
 const health = new HealthMonitor({
@@ -390,8 +424,10 @@ async function applyList(which) {
   if (tunnel.state === 'on') {
     tunnel.log('Список исключений изменён — перезапускаю ядро (интернет на пару секунд заблокирован, утечки нет)…');
     const s = loadSettings();
-    tunnel.connect({ ...s, password: decryptPassword(s) }, { force: true });
+    await tunnel.connect({ ...s, password: decryptPassword(s) }, { force: true }).catch(() => {});
   }
+  // с исключениями zapret нужен и при включённом туннеле — пересматриваем паузу
+  if (loadSettings().bypass.enabled) bypass.apply().catch(() => {});
 }
 
 async function addApps(which, entries) {
@@ -507,6 +543,22 @@ ipcMain.handle('update-install', () => updater.install(() => {
   tunnel.log('Устанавливаю обновление. Интернет заблокирован до переподключения — утечки нет.');
   tunnel.suspend();
 }));
+ipcMain.handle('bypass-status', () => bypass.refresh().then(() => bypass.snapshot()));
+ipcMain.handle('bypass-set', async (_e, inc) => {
+  const s = loadSettings();
+  const b = s.bypass;
+  for (const k of ['enabled', 'zapret', 'tg', 'pauseWithTunnel', 'autoUpdate']) if (typeof inc[k] === 'boolean') b[k] = inc[k];
+  saveSettings(s);
+  await bypass.apply();
+  return bypass.snapshot();
+});
+ipcMain.handle('bypass-strategy', async (_e, name) => { await bypass.setStrategy(String(name)); return bypass.snapshot(); });
+ipcMain.handle('bypass-update', async () => { await bypass.checkUpdates({ install: true }); return bypass.snapshot(); });
+ipcMain.handle('bypass-folder', () => bypass.openFolder());
+ipcMain.handle('bypass-tests', () => bypass.openTests());
+ipcMain.handle('bypass-defender', () => bypass.addDefenderExclusion());
+ipcMain.handle('bypass-legacy', () => bypass.legacyManager());
+ipcMain.handle('bypass-legacy-remove', () => bypass.removeLegacyAutostart());
 ipcMain.handle('open-emergency', () => shell.showItemInFolder(emergencyScript));
 
 app.on('second-instance', showWindow);
@@ -524,6 +576,7 @@ app.whenReady().then(async () => {
   const s = loadSettings();
   guard.start().catch((e) => tunnel.log(`Фоновая защита приложений: ${e.message}`));
   health.start();
+  bypass.start();
   const afterUpdate = updater.consumeReconnectFlag();
   afterUpdateReconnect = afterUpdate;
   if (afterUpdate) tunnel.log(`Обновлено до версии ${app.getVersion()}. Переподключаюсь…`);
@@ -535,6 +588,11 @@ app.whenReady().then(async () => {
 // При выходе ВСЕГДА пытаемся вернуть систему в исходное состояние
 app.on('before-quit', async (e) => {
   quitting = true;
+  // утилиты обхода живут, пока открыт S Tunnel (при обновлении — не трогаем, новая версия их подхватит)
+  if (!updating && !app.__bypassStopped) {
+    app.__bypassStopped = true;
+    if (loadSettings().bypass.enabled) { e.preventDefault(); await bypass.stopAll().catch(() => {}); app.quit(); return; }
+  }
   // при обновлении НЕ снимаем kill switch: новая версия сама переподключится
   if (updating || tunnel.state === 'off' || app.__cleaned) return;
   e.preventDefault();

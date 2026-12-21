@@ -46,6 +46,12 @@ function exec(file, args, timeout = 20000) {
     execFile(file, args, { windowsHide: true, timeout }, (err, stdout) => resolve(String(stdout || '')));
   });
 }
+// zapret 1.x — winws.exe, zapret 2.x — winws2.exe
+const WINWS = ['winws.exe', 'winws2.exe'];
+async function zapretRunning() {
+  const out = (await exec('tasklist.exe', ['/NH', '/FO', 'CSV'])).toLowerCase();
+  return WINWS.some((n) => out.includes(`"${n}"`));
+}
 async function processRunning(image) {
   const out = await exec('tasklist.exe', ['/FI', `IMAGENAME eq ${image}`, '/NH', '/FO', 'CSV']);
   return out.toLowerCase().includes(`"${image.toLowerCase()}"`);
@@ -70,7 +76,7 @@ class Bypass extends EventEmitter {
 
   // ---------- состояние ----------
   async refresh() {
-    const [z, t, svc] = await Promise.all([processRunning('winws.exe'), processRunning('TgWsProxy.exe'), this.zapretService()]);
+    const [z, t, svc] = await Promise.all([zapretRunning(), processRunning('TgWsProxy.exe'), this.zapretService()]);
     let strategies = [];
     try { strategies = fs.readdirSync(ZAPRET_DIR).filter((f) => /^general.*\.bat$/i.test(f)).sort(); } catch {}
     Object.assign(this.status, {
@@ -157,7 +163,7 @@ class Bypass extends EventEmitter {
     await this.download(asset.browser_download_url, zip, `Скачиваю zapret ${remote}…`);
     this.status.busy = 'Устанавливаю zapret…'; this.emit('status', this.snapshot());
 
-    const wasRunning = await processRunning('winws.exe');
+    const wasRunning = await zapretRunning();
     if (installed && wasRunning) await this.stopZapretNow();
     // Распаковка + перенос пользовательских файлов (lists\*-user.txt, utils\*.enabled, пустой ipset-all) + откат при ошибке
     await runPsFree(`
@@ -200,7 +206,7 @@ Remove-Item $T -Recurse -Force -ErrorAction SilentlyContinue
   }
 
   async startZapretNow() {
-    if (await processRunning('winws.exe')) return;
+    if (await zapretRunning()) return;
     const svc = await this.zapretService();
     if (svc) { await exec('sc.exe', ['start', 'zapret']); this.log('Служба zapret запущена'); return; }
     let strategy = this.getCfg().strategy;
@@ -215,7 +221,7 @@ Remove-Item $T -Recurse -Force -ErrorAction SilentlyContinue
     const p = spawn('cmd.exe', ['/d', '/s', '/c', `""${path.join(ZAPRET_DIR, strategy)}""`],
       { cwd: ZAPRET_DIR, windowsHide: true, windowsVerbatimArguments: true, stdio: 'ignore' });
     p.unref();
-    // .bat открывает свёрнутое окно «zapret: …» — прячем его; ждём появления winws.exe
+    // .bat открывает свёрнутое окно «zapret: …» — прячем его; ждём появления winws.exe / winws2.exe
     const hide = runPsFree(`
 Add-Type -TypeDefinition @'
 using System; using System.Text; using System.Runtime.InteropServices;
@@ -237,9 +243,9 @@ for ($i = 0; $i -lt 40; $i++) { [StHide]::Hide('zapret:'); Start-Sleep -Millisec
 'ok'`, 30000).catch(() => {});
     for (let i = 0; i < 60; i++) {
       await wait(250);
-      if (await processRunning('winws.exe')) break;
+      if (await zapretRunning()) break;
     }
-    if (!(await processRunning('winws.exe'))) {
+    if (!(await zapretRunning())) {
       throw new Error(`zapret не запустился. Выберите другую стратегию или откройте «${strategy}» в папке вручную, чтобы увидеть ошибку.`);
     }
     hide.catch(() => {});
@@ -249,7 +255,7 @@ for ($i = 0; $i -lt 40; $i++) { [StHide]::Hide('zapret:'); Start-Sleep -Millisec
   async stopZapretNow() {
     const svc = await this.zapretService();
     if (svc === 'running') await exec('sc.exe', ['stop', 'zapret']);
-    await exec('taskkill.exe', ['/IM', 'winws.exe', '/F']);
+    await exec('taskkill.exe', ['/IM', 'winws.exe', '/IM', 'winws2.exe', '/F']);
     await wait(600);
     await exec('sc.exe', ['stop', 'WinDivert']);
     await exec('sc.exe', ['stop', 'WinDivert14']);
@@ -324,7 +330,7 @@ for ($i = 0; $i -lt 40; $i++) { [StHide]::Hide('zapret:'); Start-Sleep -Millisec
     return this.run('Меняю стратегию…', async () => {
       if (!this.status.strategies.includes(name)) throw new Error('Нет такой стратегии');
       this.setCfg({ strategy: name });
-      if (await processRunning('winws.exe')) { await this.stopZapretNow(); await this.startZapretNow(); }
+      if (await zapretRunning()) { await this.stopZapretNow(); await this.startZapretNow(); }
     });
   }
 
@@ -347,7 +353,7 @@ for ($i = 0; $i -lt 40; $i++) { [StHide]::Hide('zapret:'); Start-Sleep -Millisec
   }
 
   async stopAll() {
-    if (await processRunning('winws.exe')) await this.stopZapretNow();
+    if (await zapretRunning()) await this.stopZapretNow();
     if (await processRunning('TgWsProxy.exe')) await this.stopTgNow();
   }
 

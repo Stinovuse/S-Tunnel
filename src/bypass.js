@@ -209,7 +209,11 @@ Remove-Item $T -Recurse -Force -ErrorAction SilentlyContinue
     if (!list.length) throw new Error('zapret не установлен');
     if (!list.includes(strategy)) { strategy = list[0]; this.setCfg({ strategy }); }
     try { fs.unlinkSync(path.join(ZAPRET_DIR, 'utils', 'check_updates.enabled')); } catch {}
-    const p = spawn('cmd.exe', ['/c', path.join(ZAPRET_DIR, strategy)], { cwd: ZAPRET_DIR, windowsHide: true, detached: true, stdio: 'ignore' });
+    // Без detached: с ним cmd.exe остаётся без консоли, и каждая команда внутри .bat
+    // (netsh | findstr и т. п.) открывает своё чёрное окно. Так у cmd скрытая консоль, общая для всех.
+    // /s /c ""…"" — имя стратегии со скобками и пробелами, например «general (ALT).bat».
+    const p = spawn('cmd.exe', ['/d', '/s', '/c', `""${path.join(ZAPRET_DIR, strategy)}""`],
+      { cwd: ZAPRET_DIR, windowsHide: true, windowsVerbatimArguments: true, stdio: 'ignore' });
     p.unref();
     // .bat открывает свёрнутое окно «zapret: …» — прячем его; ждём появления winws.exe
     const hide = runPsFree(`
@@ -352,7 +356,8 @@ for ($i = 0; $i -lt 40; $i++) { [StHide]::Hide('zapret:'); Start-Sleep -Millisec
   openTests() {
     const svc = path.join(ZAPRET_DIR, 'service.bat');
     if (!fs.existsSync(svc)) throw new Error('zapret ещё не установлен — включите обход');
-    spawn('cmd.exe', ['/c', 'start', '"zapret"', svc], { cwd: ZAPRET_DIR, detached: true, stdio: 'ignore' }).unref();
+    spawn('cmd.exe', ['/d', '/s', '/c', `"start "zapret tests" "${svc}""`],
+      { cwd: ZAPRET_DIR, windowsHide: true, windowsVerbatimArguments: true, stdio: 'ignore' }).unref();
   }
 
   /** Исключение папки в Защитнике Windows — только по явной просьбе пользователя. */

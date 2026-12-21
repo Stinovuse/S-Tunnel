@@ -8,6 +8,6 @@
     nsExec::Exec 'taskkill.exe /F /IM TgWsProxy.exe'
     nsExec::Exec 'sc.exe stop WinDivert'
     nsExec::Exec 'sc.exe stop WinDivert14'
-    RMDir /r "$COMMONAPPDATA\STunnel-Bypass"
+    nsExec::Exec 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $$env:ProgramData \"STunnel-Bypass\")"'
   ${endIf}
 !macroend

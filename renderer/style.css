@@ -91,6 +91,8 @@ details.card summary { color:var(--text); font-size:14px; font-weight:600; }
 .checks .ok .ic { background:#14321f; color:var(--ok); }
 .checks .fail .ic { background:#3a1515; color:var(--bad); }
 .checks .fail b { color:#fecaca; }
+.checks .warn .ic { background:#3a2e10; color:var(--warn); }
+.checks .warn span { white-space:normal; color:#fde68a; }
 .checks .fail span { white-space:normal; color:#f3b4b4; }
 .checks li.group { color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.04em; padding:12px 0 2px; border-top:0; }
 

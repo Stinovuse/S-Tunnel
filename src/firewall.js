@@ -230,6 +230,9 @@ ${o.systemStack ? `# Стек mixed: Windows отдаёт ядру соедин�
 # Разрешаем только sing-box.exe, только TCP и только внутри подсети туннеля — снаружи она недоступна.
 Add-FwIn 'STunnel: ядро <- программы (стек mixed)' ${q(o.corePath)} 6 ${q(TUN_NETS.join(','))} ${q(`${TUN_V4},${TUN_V6}`)}` : ''}
 ${o.allowLan ? `Add-FwRule 'STunnel: локальная сеть' '' 256 ${q(LAN.join(','))} '' '' ''` : ''}
+${o.allowLan ? `# Локальная сеть разрешена, но спрашивать у роутера внешний IP (UPnP/SSDP, NAT-PMP/PCP) нельзя:
+# так торрент-клиенты и игры узнают ваш реальный IP в обход прокси. Запрет сильнее разрешения.
+Add-FwBlock 'STunnel: запрет UPnP/NAT-PMP (внешний IP у роутера)' 17 '*' ${q(LAN.join(','))} '1900,5351'` : ''}
 if ($fast) {
   Add-FwBlock 'STunnel: запрет мимо туннеля (TCP)' 6 ${q(local)} ${q(remote)} ''
   Add-FwBlock 'STunnel: запрет мимо туннеля (UDP)' 17 ${q(local)} ${q(remote)} '1-66,68-546,548-65535'

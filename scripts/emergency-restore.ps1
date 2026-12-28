@@ -47,5 +47,17 @@ if (Test-Path $tzState) {
   } catch {}
   Remove-Item -Force -Path $tzState -ErrorAction SilentlyContinue
 }
+$locState = Join-Path $env:ProgramData 'STunnel\location.json'
+if (Test-Path $locState) {
+  try {
+    $l = Get-Content -Raw -Path $locState | ConvertFrom-Json
+    $ck = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location'
+    $pk = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\LocationAndSensors'
+    if (@('Allow','Deny') -contains $l.consent) { Set-ItemProperty -Path $ck -Name Value -Value $l.consent -Type String } else { Remove-ItemProperty -Path $ck -Name Value -ErrorAction SilentlyContinue }
+    if (@(0,1) -contains $l.policy) { Set-ItemProperty -Path $pk -Name DisableLocation -Value ([int]$l.policy) -Type DWord } else { Remove-ItemProperty -Path $pk -Name DisableLocation -ErrorAction SilentlyContinue }
+    Write-Host 'Определение местоположения возвращено как было.'
+  } catch {}
+  Remove-Item -Force -Path $locState -ErrorAction SilentlyContinue
+}
 Write-Host 'Готово. Интернет должен работать.'
 Write-Host 'Приложения из списка «Только через S Tunnel» по-прежнему выходят в интернет только через туннель — так задумано.'

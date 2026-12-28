@@ -52,6 +52,7 @@ function fillSettings(s) {
   $('syncTimezone').checked = s.syncTimezone !== false;
   $('fakeIp').checked = s.fakeIp !== false;
   $('fastStack').checked = s.fastStack !== false;
+  $('hideLocation').checked = s.hideLocation !== false;
   $('dnsServer').value = s.dnsServer || '1.1.1.1';
   $('protoValue').textContent = s.host ? (PROTO_NAME[s.protocol] || s.protocol) : 'не настроен';
 }
@@ -61,7 +62,7 @@ async function save({ quiet = false } = {}) {
     const s = await api.save({
       host: $('host').value, port: $('port').value, username: $('username').value,
       password: $('password').value, protocol: $('protocol').value, allowLan: $('allowLan').checked,
-      syncTimezone: $('syncTimezone').checked, fakeIp: $('fakeIp').checked, fastStack: $('fastStack').checked, dnsServer: $('dnsServer').value.trim(),
+      syncTimezone: $('syncTimezone').checked, fakeIp: $('fakeIp').checked, fastStack: $('fastStack').checked, hideLocation: $('hideLocation').checked, dnsServer: $('dnsServer').value.trim(),
     });
     fillSettings(s);
     if (!quiet) toast(current === 'on' ? 'Сохранено. Переподключитесь, чтобы применить.' : 'Сохранено');
@@ -70,7 +71,7 @@ async function save({ quiet = false } = {}) {
 }
 $('save').onclick = () => save();
 // переключатели сохраняются сразу
-['syncTimezone', 'allowLan', 'fakeIp', 'fastStack'].forEach((id) => { $(id).onchange = () => { if ($('host').value) save(); }; });
+['syncTimezone', 'allowLan', 'fakeIp', 'fastStack', 'hideLocation'].forEach((id) => { $(id).onchange = () => { if ($('host').value) save(); }; });
 
 // ---------- режим работы и запуск с Windows ----------
 function setMode(m) {
@@ -220,8 +221,8 @@ function tally(res) {
 // ---------- проверка ----------
 const KEY_ORDER = ['killswitch', 'ipv4', 'ipv6', 'dns', 'udp', 'bypass', 'oldconn', 'tz', 'guard', 'excl'];
 function checkRow(r) {
-  const li = document.createElement('li'); li.className = r.ok ? 'ok' : 'fail';
-  const ic = document.createElement('i'); ic.className = 'ic'; ic.textContent = r.ok ? '✓' : '✕';
+  const li = document.createElement('li'); li.className = !r.ok ? 'fail' : (r.warn ? 'warn' : 'ok');
+  const ic = document.createElement('i'); ic.className = 'ic'; ic.textContent = !r.ok ? '✕' : (r.warn ? '!' : '✓');
   const d = document.createElement('div');
   const n = document.createElement('b'); n.textContent = r.name;
   const t = document.createElement('span'); t.textContent = r.detail; t.title = r.detail;

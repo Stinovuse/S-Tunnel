@@ -6,6 +6,7 @@ const { Tunnel, FAKEIP_DB } = require('./src/tunnel');
 const { PROTOCOLS } = require('./src/core-config');
 const firewall = require('./src/firewall');
 const tz = require('./src/timezone');
+const privacy = require('./src/privacy');
 const { Updater } = require('./src/updater');
 const { HealthMonitor } = require('./src/health');
 const { AppGuard } = require('./src/appguard');
@@ -25,7 +26,7 @@ const emergencyScript = app.isPackaged
 
 const DEFAULTS = {
   host: '', port: 8080, protocol: 'http', username: '', passwordEnc: '',
-  allowLan: false, dnsServer: '1.1.1.1', autoConnect: false, autostart: false, mode: 'full', fakeIp: true, fastStack: true, cachedIp: '', guardedApps: [], excludedApps: [], syncTimezone: true,
+  allowLan: false, dnsServer: '1.1.1.1', autoConnect: false, autostart: false, mode: 'full', fakeIp: true, fastStack: true, hideLocation: true, cachedIp: '', guardedApps: [], excludedApps: [], syncTimezone: true,
   bypass: {},
 };
 const BYPASS_DEFAULTS = { enabled: false, zapret: true, tg: true, strategy: 'general.bat', pauseWithTunnel: true, autoUpdate: true,
@@ -166,6 +167,7 @@ async function applyProxyTimezone() {
 // Повторное подключение к тому же прокси: пояс из кэша ставим сразу, одновременно с kill switch
 tunnel.beforeCore = async (settings) => {
   const s = loadSettings();
+  if (s.hideLocation) applyLocation(true); // одновременно с kill switch, подключение не ждёт
   const c = s.tzCache;
   if (!s.syncTimezone || !c || c.proxy !== proxyKey(settings) || !c.iana) return;
   const win = await tz.applyIana(c.iana, c.win);
@@ -191,15 +193,36 @@ tunnel.afterConnect = async () => {
   }
   return applyProxyTimezone().catch((e) => { tzInfo = { error: e.message }; throw e; });
 };
-tunnel.afterRestore = async () => { await tz.restore(); if (tzInfo && !tzInfo.error) tunnel.log('Часовой пояс Windows возвращён'); tzInfo = null; };
+// Местоположение по Wi-Fi: выключено, пока туннель включён
+async function applyLocation(hide) {
+  try {
+    if (hide) { await privacy.hideLocation(); tunnel.log('Определение местоположения Windows выключено на время туннеля'); }
+    else if (await privacy.restoreLocation()) tunnel.log('Определение местоположения Windows возвращено как было');
+  } catch (e) { tunnel.log(`Местоположение: ${e.message}`); }
+}
+tunnel.afterRestore = async () => { await applyLocation(false); await tz.restore(); if (tzInfo && !tzInfo.error) tunnel.log('Часовой пояс Windows возвращён'); tzInfo = null; };
 tunnel.extraChecks = async () => {
   const s0 = loadSettings();
   const excl = s0.excludedApps.length
     ? [{ key: 'excl', name: 'Исключения', ok: true, detail: `напрямую, мимо прокси: ${s0.excludedApps.map((x) => x.name).join(', ')}` }]
     : [];
-  const [ks, gd, tzr] = await Promise.all([killSwitchCheck(), guardCheck(s0), tzCheck()]);
-  return [ks, ...gd, ...excl, ...tzr];
+  const [ks, gd, tzr, loc, vm] = await Promise.all([killSwitchCheck(), guardCheck(s0), tzCheck(), locationCheck(s0), vmCheck()]);
+  return [ks, ...gd, ...excl, ...tzr, ...loc, ...vm];
 };
+// warn: не утечка IP самого компьютера — показываем жёлтым, защищённые приложения не отключаем
+async function locationCheck(s0) {
+  if (!s0.hideLocation) return [];
+  const hidden = await privacy.locationHidden().catch(() => null);
+  if (hidden === null) return [];
+  return [{ key: 'location', name: 'Местоположение', ok: true, warn: !hidden,
+    detail: hidden ? 'выключено: программы и сайты не видят Wi-Fi сети вокруг и GPS' : 'не удалось выключить — программы могут определить ваш город по Wi-Fi' }];
+}
+async function vmCheck() {
+  const list = await privacy.bridgedVms().catch(() => []);
+  if (!list.length) return [];
+  return [{ key: 'vm', name: 'Виртуальные машины', ok: true, warn: true,
+    detail: `в режиме «Сетевой мост» выходят мимо туннеля с вашим IP: ${list.join(', ')}. Переключите их сеть на NAT` }];
+}
 async function killSwitchCheck() {
   const r = await firewall.killSwitchStatus().catch((e) => ({ ok: false, detail: `не удалось проверить (${e.message})` }));
   return { key: 'killswitch', name: 'Kill switch', ok: r.ok, detail: r.ok ? r.detail : `не работает: ${r.detail}` };
@@ -422,10 +445,11 @@ ipcMain.handle('save-settings', (_e, inc) => {
   if (!inc.host || /\s/.test(inc.host)) throw new Error('Некорректный адрес прокси');
   if (!(port > 0 && port < 65536)) throw new Error('Некорректный порт');
   if (s.host !== inc.host.trim()) s.cachedIp = '';
+  const prevHide = s.hideLocation;
   Object.assign(s, {
     host: inc.host.trim(), port, protocol: PROTOCOLS.includes(inc.protocol) ? inc.protocol : 'http', username: (inc.username || '').trim(),
     allowLan: !!inc.allowLan, syncTimezone: inc.syncTimezone !== false,
-    fakeIp: inc.fakeIp !== false, fastStack: inc.fastStack !== false,
+    fakeIp: inc.fakeIp !== false, fastStack: inc.fastStack !== false, hideLocation: inc.hideLocation !== false,
     dnsServer: /^[0-9.]+$/.test(inc.dnsServer || '') ? inc.dnsServer : '1.1.1.1',
   });
   if (typeof inc.password === 'string' && inc.password !== '') {
@@ -434,8 +458,9 @@ ipcMain.handle('save-settings', (_e, inc) => {
   }
   if (inc.clearPassword) s.passwordEnc = '';
   saveSettings(s);
-  // переключили «часовой пояс прокси» при включённом туннеле — применяем сразу
+  // переключили «часовой пояс прокси» / местоположение при включённом туннеле — применяем сразу
   if (tunnel.state === 'on') {
+    if (s.hideLocation !== prevHide) applyLocation(s.hideLocation);
     if (s.syncTimezone && !tzInfo?.win) applyProxyTimezone().catch((e) => tunnel.log(`Часовой пояс: ${e.message}`));
     if (!s.syncTimezone && tzInfo) tz.restore().then(() => { tzInfo = null; tunnel.log('Часовой пояс Windows возвращён'); }).catch(() => {});
   }
@@ -644,6 +669,7 @@ app.whenReady().then(async () => {
   bypass.start();
   const afterUpdate = updater.consumeReconnectFlag();
   if (!afterUpdate) removeFakeIpTable(); // остатки после сбоя/выключения компьютера
+  if (!(await firewall.isActive().catch(() => false))) applyLocation(false); // местоположение осталось выключенным после сбоя
   afterUpdateReconnect = afterUpdate;
   if (afterUpdate) tunnel.log(`Обновлено до версии ${app.getVersion()}. Переподключаюсь…`);
   if (s.mode !== 'bypass' && (s.autoConnect || afterUpdate) && s.host) doConnect().catch(() => {});

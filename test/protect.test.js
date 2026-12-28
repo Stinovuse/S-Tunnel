@@ -79,7 +79,7 @@ try { ${script}; $r = 'can' } catch { $r = 'cannot'; $why = $_.Exception.GetBase
     assert.strictEqual(await protect.check(root), 'ok');
     // администратор пишет, обычный пользователь — нет: ни новый файл, ни замена, ни смена прав
     fs.writeFileSync(path.join(root, 'tool.exe'), 'good');
-    const cant = (cmd) => assert.strictEqual(asUser(cmd), 'cannot UnauthorizedAccessException', cmd);
+    const cant = (cmd) => assert.match(asUser(cmd), /^cannot (Unauthorized|IO)/, cmd); // Move сообщает об отказе как IOException
     cant(`[IO.File]::WriteAllText('${root}\\new.exe', 'evil')`); cant(`[IO.File]::WriteAllText('${root}\\tool.exe', 'evil')`); cant(`[IO.File]::Delete('${root}\\tool.exe')`); cant(`[IO.Directory]::Move('${root}', '${root}-moved')`);
     cant(`$acl0.SetAccessRuleProtection($false, $false); [IO.File]::SetAccessControl('${root}\\tool.exe', $acl0)`);
     assert.strictEqual(asUser(`[void][IO.File]::ReadAllText('${root}\\tool.exe')`), 'can');

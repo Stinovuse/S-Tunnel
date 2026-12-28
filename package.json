@@ -1,13 +1,13 @@
 {
   "name": "s-tunnel",
   "productName": "S Tunnel",
-  "version": "0.20.0-beta.1",
+  "version": "0.20.0-beta.2",
   "description": "Весь трафик Windows через личный HTTP/HTTPS-прокси без утечек реального IP",
   "main": "main.js",
   "private": true,
   "scripts": {
     "start": "electron .",
-    "test": "node test/config.test.js && node test/checks.test.js && node test/tunnel.test.js",
+    "test": "node test/config.test.js && node test/checks.test.js && node test/tunnel.test.js && node test/window.test.js",
     "dist": "electron-builder --win nsis --x64 --publish never"
   },
   "devDependencies": {

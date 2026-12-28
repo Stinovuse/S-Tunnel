@@ -167,7 +167,7 @@ class Tunnel extends EventEmitter {
 
       // Запоминаем реальный IP до подключения (только чтобы сравнить в проверках; не показывается и никуда не отправляется)
       if (!ksActive) {
-        const [r4, r6] = await step('замер вашего IP', Promise.allSettled([leak.publicIPv4(5000), leak.publicIPv6(2500)]));
+        const [r4, r6] = await step('замер вашего IP', Promise.allSettled([leak.publicIPv4(5000), leak.publicIPv6(2500), this.whileOpen ? this.whileOpen() : null]));
         this.real = {
           realIPv4: r4.status === 'fulfilled' ? r4.value : undefined,
           realIPv6: r6.status === 'fulfilled' ? r6.value : undefined,
@@ -177,6 +177,7 @@ class Tunnel extends EventEmitter {
       }
 
       alive();
+      this.emit('closing'); // дальше прямых запросов быть не должно
       session.begin(); // с этого момента запросы проверок принадлежат этому подключению
       this.log('Включаю kill switch (Windows Firewall)…');
       // правила брандмауэра и очистка старых адресов туннеля — одновременно

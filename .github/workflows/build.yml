@@ -41,6 +41,8 @@ jobs:
           node test/checks.test.js
           if ($LASTEXITCODE -ne 0) { exit 1 }
           node test/tunnel.test.js
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          node test/window.test.js
 
       - name: Validate generated configs with real sing-box
         shell: pwsh

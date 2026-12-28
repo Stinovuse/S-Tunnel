@@ -27,7 +27,7 @@ const emergencyScript = app.isPackaged
 const DEFAULTS = {
   host: '', port: 8080, protocol: 'http', username: '', passwordEnc: '',
   allowLan: false, dnsServer: '1.1.1.1', autoConnect: false, autostart: false, mode: 'full', fakeIp: true, fastStack: true, hideLocation: true, cachedIp: '', guardedApps: [], excludedApps: [], syncTimezone: true,
-  widget: false, widgetSize: 'm', widgetTop: false, widgetPos: null,
+  winBox: null, miniBox: null, startMini: false, widgetTop: false, // размеры окна и виджета; виджет — то же окно, только маленькое
   bypass: {},
 };
 const BYPASS_DEFAULTS = { enabled: false, zapret: true, tg: true, strategy: 'general.bat', pauseWithTunnel: true, autoUpdate: true,
@@ -87,8 +87,7 @@ tunnel.on('stack-fallback', () => {
 });
 const removeFakeIpTable = () => { try { fs.rmSync(FAKEIP_DB, { force: true }); } catch {} };
 
-let widget = null;
-const send = (ch, data) => { for (const w of [win, widget]) if (w && !w.isDestroyed()) w.webContents.send(ch, data); };
+const send = (ch, data) => { if (win && !win.isDestroyed()) win.webContents.send(ch, data); };
 let updating = false;
 let afterUpdateReconnect = false;
 const updater = new Updater({
@@ -168,18 +167,23 @@ function places() {
   return { own: ownPlace, zone: bootZone, proxy: p && { lat: p.lat, lon: p.lon, place: p.place || '' } };
 }
 function sendPlaces() { send('places', places()); }
-// Прямой запрос — только пока туннель выключен и сеть открыта. Началось подключение — запрос обрывается.
+// Прямой запрос — только пока сеть открыта: при выключенном туннеле или в начале подключения,
+// до kill switch. Перед закрытием сети запрос обрывается.
 let ownAsk = null;
-async function findOwnPlace() {
-  if (tunnel.state !== 'off' || ownAsk) return;
-  ownAsk = new AbortController();
+let ownAt = 0;
+async function findOwnPlace(ms, open) {
+  if (ownAsk) return;
+  const ask = ownAsk = new AbortController();
   try {
-    if (await firewall.isActive().catch(() => true)) return;
-    if (tunnel.state !== 'off') return;
-    ownPlace = await tz.detectOwnPlace(ownAsk.signal);
+    if (!open && await firewall.isActive().catch(() => true)) return;
+    if (ask.signal.aborted) return;
+    ownPlace = await tz.detectOwnPlace(ask.signal, ms);
+    ownAt = Date.now();
     sendPlaces();
-  } catch { /* останется место по часовому поясу */ } finally { ownAsk = null; }
+  } catch (e) { if (!ask.signal.aborted) tunnel.log(`Место на планете: ${e.message}`); } finally { if (ownAsk === ask) ownAsk = null; }
 }
+tunnel.whileOpen = () => (ownPlace ? null : findOwnPlace(2500, true)); // подключение это не задерживает: замер IP идёт столько же
+tunnel.on('closing', () => { ownAsk?.abort(); ownAsk = null; });
 // Место прокси, когда часовой пояс не меняем (иначе оно приходит вместе с поясом)
 async function findProxyPlace() {
   const s = loadSettings();
@@ -289,7 +293,6 @@ tunnel.on('log', (line) => {
 });
 tunnel.on('state', (st) => {
   send('state', st); updateTray(st.state);
-  if (st.state !== 'off') ownAsk?.abort();
   if (st.state === 'on') { findProxyPlace(); askPrograms(); } else if (st.state === 'off') findOwnPlace();
 });
 tunnel.on('phase', (n) => send('phase', n));
@@ -299,7 +302,7 @@ const KNOWN = { chrome: 'Chrome', msedge: 'Edge', firefox: 'Firefox', browser: '
 const SYSTEM_RE = /\\windows\\|\\windowsapps\\microsoft(windows)?\.|\\s tunnel\\|sing-box|tgwsproxy|\\windows defender\\/i;
 let programs = [];
 let programsTimer = null;
-const visible = () => [win, widget].some((w) => w && !w.isDestroyed() && w.isVisible() && !w.isMinimized());
+const visible = () => win && !win.isDestroyed() && win.isVisible() && !win.isMinimized();
 async function askPrograms() {
   clearTimeout(programsTimer);
   if (tunnel.state !== 'on') { programs = []; send('programs', programs); return; }
@@ -411,7 +414,8 @@ function updateTray(state = tunnel.state) {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: `Статус: ${label}`, enabled: false },
     { type: 'separator' },
-    { label: 'Открыть', click: showWindow },
+    { label: 'Открыть окно', click: () => setMini(false) },
+    { label: 'Открыть виджет', click: () => setMini(true) },
     { label: 'Подключить', enabled: state !== 'on' && state !== 'connecting', click: () => doConnect() },
     { label: 'Отключить (вернуть обычный интернет)', enabled: state !== 'off', click: () => doDisconnect() },
     { type: 'separator' },
@@ -437,7 +441,8 @@ function updateTrayBypass() {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: `Статус: ${label}`, enabled: false },
     { type: 'separator' },
-    { label: 'Открыть', click: showWindow },
+    { label: 'Открыть окно', click: () => setMini(false) },
+    { label: 'Открыть виджет', click: () => setMini(true) },
     { label: on ? 'Выключить обход' : 'Включить обход', enabled: !st.busy, click: () => setBypassEnabled(!on).catch((e) => send('toast', e.message)) },
     { type: 'separator' },
     ...(updater.status.state === 'available'
@@ -458,61 +463,37 @@ function showWindow() {
   if (!win) createWindow();
   if (win.isMinimized()) win.restore();
   win.show(); win.focus();
+  if (tunnel.state === 'off' && ownAt && Date.now() - ownAt > 10 * 60 * 1000) findOwnPlace(); // могли сменить сеть
 }
 
-// Окно нарисовано само, без рамки Windows. Обычный вид — 460×720, на маленьких экранах всё пропорционально меньше.
-let full = false;
-function fitWindow() {
-  if (!win || win.isDestroyed()) return;
-  const area = screen.getDisplayMatching(win.getBounds()).workArea;
-  let zoom, box;
-  if (full) {
-    zoom = Math.max(0.6, Math.min(2, area.height / 900, area.width / 1240));
-    box = area;
-  } else {
-    zoom = Math.min(1, (area.height - 16) / 720);
-    const w = Math.round(460 * zoom), h = Math.round(720 * zoom);
-    const c = fitWindow.home || { x: area.x + (area.width - w) / 2, y: area.y + (area.height - h) / 2 };
-    box = { x: Math.round(Math.max(area.x, Math.min(c.x, area.x + area.width - w))), y: Math.round(Math.max(area.y, Math.min(c.y, area.y + area.height - h))), width: w, height: h };
-  }
-  win.setResizable(true);
-  win.setBounds(box);
-  win.setResizable(false);
-  win.webContents.setZoomFactor(zoom);
-  send('full', full);
+// ---- Окно: рисует себя само, без рамки Windows, и тянется за любой край ----
+// Маленькое окно — это виджет: интерфейс перестраивается под размер (renderer/layout.js).
+// Последние размеры большого окна и виджета запоминаются отдельно, кнопка переключает между ними.
+const BIG = { width: 460, height: 720 }, MINI = { width: 360, height: 170 };
+const isMini = (b) => b.width < 340 || b.height < 400;
+/** Чтобы окно не оказалось за краем экрана (отключили монитор, сменили разрешение). */
+function onScreen(box, size, corner) {
+  const area = (box ? screen.getDisplayMatching(box) : screen.getPrimaryDisplay()).workArea;
+  const b = box || { ...size, x: corner ? area.x + area.width - size.width - 24 : area.x + (area.width - size.width) / 2, y: corner ? area.y + 24 : area.y + (area.height - size.height) / 2 };
+  const width = Math.round(Math.min(b.width, area.width)), height = Math.round(Math.min(b.height, area.height));
+  return { width, height, x: Math.round(Math.max(area.x, Math.min(b.x, area.x + area.width - width))), y: Math.round(Math.max(area.y, Math.min(b.y, area.y + area.height - height))) };
 }
-function setFull(on) {
-  if (!win || on === full) return;
-  if (on) { const b = win.getBounds(); fitWindow.home = { x: b.x, y: b.y }; }
-  full = on;
-  fitWindow();
+const boxFor = (mini) => { const s = loadSettings(); return mini ? onScreen(s.miniBox, MINI, true) : onScreen(s.winBox, BIG, false); };
+function afterResize() {
+  if (!win || win.isDestroyed() || win.isMinimized()) return;
+  const b = win.getBounds(), max = win.isMaximized(), mini = !max && isMini(b), s = loadSettings();
+  win.setAlwaysOnTop(mini && !!s.widgetTop);
+  if (max) return;
+  const key = mini ? 'miniBox' : 'winBox', was = s[key];
+  if (was && ['x', 'y', 'width', 'height'].every((k) => was[k] === b[k])) return;
+  s[key] = b; saveSettings(s);
 }
-
-// ---- Виджет на рабочем столе ----
-const WIDGETS = { m: [360, 170], s: [170, 170], mini: [264, 56] };
-function closeWidget() { if (widget && !widget.isDestroyed()) widget.destroy(); widget = null; }
-function openWidget() {
-  closeWidget();
-  const s = loadSettings();
-  if (!s.widget) return;
-  const [width, height] = WIDGETS[s.widgetSize] || WIDGETS.m;
-  let pos = s.widgetPos;
-  const inside = (p, a) => p.x + width > a.x + 40 && p.x < a.x + a.width - 40 && p.y >= a.y - 10 && p.y < a.y + a.height - 30;
-  if (!pos || !screen.getAllDisplays().some((d) => inside(pos, d.workArea))) {
-    const a = screen.getPrimaryDisplay().workArea;
-    pos = { x: a.x + a.width - width - 24, y: a.y + 24 };
-  }
-  const w = widget = new BrowserWindow({
-    x: pos.x, y: pos.y, width, height, frame: false, transparent: true, resizable: false, maximizable: false, minimizable: false,
-    fullscreenable: false, skipTaskbar: true, hasShadow: false, show: false, alwaysOnTop: !!s.widgetTop, title: 'S Tunnel — виджет',
-    // отдельный раздел: масштаб главного окна не должен влиять на виджет
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, partition: 'widget' },
-  });
-  lockDown(w);
-  w.loadFile(path.join(__dirname, 'renderer', 'widget.html'), { query: { size: WIDGETS[s.widgetSize] ? s.widgetSize : 'm' } });
-  w.once('ready-to-show', () => { if (!w.isDestroyed()) w.showInactive(); });
-  let t;
-  w.on('move', () => { clearTimeout(t); t = setTimeout(() => { if (w.isDestroyed()) return; const [x, y] = w.getPosition(); const c = loadSettings(); c.widgetPos = { x, y }; saveSettings(c); }, 500); });
+function setMini(mini) {
+  if (!win) createWindow();
+  if (win.isMaximized()) win.unmaximize();
+  win.setBounds(boxFor(mini));
+  afterResize();
+  showWindow();
 }
 function lockDown(w) {
   w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -520,15 +501,21 @@ function lockDown(w) {
 }
 
 function createWindow() {
+  const s = loadSettings(), mini = s.startMini || process.argv.includes('--widget');
   win = new BrowserWindow({
-    width: 460, height: 720, show: false, frame: false, resizable: false, maximizable: false, fullscreenable: false,
-    title: 'S Tunnel', backgroundColor: '#0a1020',
+    ...boxFor(mini), minWidth: 200, minHeight: 56, show: false, frame: false, resizable: true, maximizable: true, fullscreenable: false,
+    title: 'S Tunnel', backgroundColor: '#0a1020', alwaysOnTop: mini && !!s.widgetTop,
     icon: path.join(__dirname, 'assets', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   lockDown(win);
-  win.webContents.on('did-finish-load', fitWindow);
+  win.webContents.on('did-finish-load', () => { win.webContents.setZoomFactor(1); send('max', win.isMaximized()); });
+  let t;
+  const later = () => { clearTimeout(t); t = setTimeout(afterResize, 400); };
+  for (const ev of ['resize', 'move']) win.on(ev, later);
+  win.on('maximize', () => { send('max', true); afterResize(); });
+  win.on('unmaximize', () => { send('max', false); later(); });
   win.on('close', (e) => { if (!quitting) { e.preventDefault(); win.hide(); } });
 }
 
@@ -566,7 +553,6 @@ ipcMain.handle('get-init', async () => ({
   phase: tunnel.phase || 0,
   places: places(),
   programs,
-  full,
   killSwitchLeft: tunnel.state === 'off' ? await firewall.isActive().catch(() => false) : false,
 }));
 
@@ -611,12 +597,11 @@ ipcMain.handle('save-prefs', async (_e, inc) => {
   if (typeof inc.autostart === 'boolean') s.autostart = inc.autostart;
   if (typeof inc.autoConnect === 'boolean') s.autoConnect = inc.autoConnect;
   const prev = { ...s };
-  for (const k of ['allowLan', 'syncTimezone', 'fakeIp', 'fastStack', 'hideLocation', 'widget', 'widgetTop']) if (typeof inc[k] === 'boolean') s[k] = inc[k];
-  if (WIDGETS[inc.widgetSize]) s.widgetSize = inc.widgetSize;
+  for (const k of ['allowLan', 'syncTimezone', 'fakeIp', 'fastStack', 'hideLocation', 'startMini', 'widgetTop']) if (typeof inc[k] === 'boolean') s[k] = inc[k];
   if (/^\d{1,3}(\.\d{1,3}){3}$/.test(inc.dnsServer || '')) s.dnsServer = inc.dnsServer;
   saveSettings(s);
   if (s.hideLocation !== prev.hideLocation || s.syncTimezone !== prev.syncTimezone) applyPrivacyNow(s, prev.hideLocation);
-  if (['widget', 'widgetTop', 'widgetSize'].some((k) => s[k] !== prev[k])) openWidget();
+  if (s.widgetTop !== prev.widgetTop) afterResize();
   setAutostart(s.autostart);
   if (was !== s.mode) {
     tunnel.log(s.mode === 'bypass' ? 'Режим: только обход (без прокси)' : 'Режим: прокси + обход');
@@ -739,9 +724,16 @@ ipcMain.handle('win', (e, what) => {
   if (e.sender !== win?.webContents) return;
   if (what === 'min') win.minimize();
   else if (what === 'close') win.close();
-  else if (what === 'full') setFull(!full);
+  else if (what === 'max') { if (win.isMaximized()) win.unmaximize(); else win.maximize(); }
+  else if (what === 'mini') setMini(true);
+  else if (what === 'big') setMini(false);
 });
-ipcMain.handle('open-main', () => showWindow());
+// Ярлык на рабочем столе, который сразу открывает виджет
+ipcMain.handle('widget-shortcut', () => {
+  if (process.platform !== 'win32' || !app.isPackaged) throw new Error('Ярлык можно создать только в установленной версии');
+  const ok = shell.writeShortcutLink(path.join(app.getPath('desktop'), 'S Tunnel, виджет.lnk'), { target: process.execPath, args: '--widget', description: 'Открыть S Tunnel маленьким окном', icon: process.execPath, iconIndex: 0 });
+  if (!ok) throw new Error('Windows не дала создать ярлык');
+});
 ipcMain.handle('connect', () => doConnect());
 ipcMain.handle('disconnect', () => doDisconnect());
 ipcMain.handle('leak-test', () => tunnel.state === 'on' ? health.check() : []);
@@ -801,17 +793,19 @@ ipcMain.handle('bypass-legacy', () => bypass.legacyManager());
 ipcMain.handle('bypass-legacy-remove', () => bypass.removeLegacyAutostart());
 ipcMain.handle('open-emergency', () => shell.showItemInFolder(emergencyScript));
 
-app.on('second-instance', showWindow);
+app.on('second-instance', (_e, argv) => { if (argv.includes('--widget')) setMini(true); else if (win && isMini(win.getBounds())) setMini(false); else showWindow(); });
 
 app.whenReady().then(async () => {
+  Menu.setApplicationMenu(null); // иначе сочетания Ctrl+R, Ctrl+W и Ctrl+«плюс» действуют на само окно
   tray = new Tray(trayIcon('off'));
   tray.on('click', showWindow);
   updateTray('off');
   createWindow();
-  if (!process.argv.includes('--hidden')) win.once('ready-to-show', () => win.show());
-  openWidget();
-  screen.on('display-metrics-changed', fitWindow);
-  screen.on('display-removed', () => { fitWindow(); openWidget(); });
+  // запуск вместе с Windows — в трее, если не выбрано «Открываться виджетом»
+  if (!process.argv.includes('--hidden') || loadSettings().startMini) win.once('ready-to-show', () => win.show());
+  const back = () => { if (!win.isMaximized() && !win.isMinimized()) win.setBounds(onScreen(win.getBounds())); };
+  screen.on('display-metrics-changed', back); screen.on('display-removed', back);
+  if (process.platform === 'win32') app.setUserTasks([{ program: process.execPath, arguments: '--widget', iconPath: process.execPath, iconIndex: 0, title: 'Открыть виджет', description: 'S Tunnel маленьким окном' }]);
 
   if (!(await firewall.isAdmin())) {
     dialog.showErrorBox('S Tunnel', 'Нужны права администратора (TUN-адаптер и брандмауэр). Запустите приложение от имени администратора.');

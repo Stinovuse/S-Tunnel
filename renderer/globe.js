@@ -4,9 +4,9 @@
 // Одна ячейка = один город или регион (данные Natural Earth): смещение номера, буква населения (a — мало, j — десятки миллионов), название
 const CLOCK = {}, timeAt = (i) => { const z = ZONES[parseInt(ZONE.substr(i * 2, 2), 36)]; try { const f = CLOCK[z] || (CLOCK[z] = new Intl.DateTimeFormat('ru-RU', { timeZone: z, hour: '2-digit', minute: '2-digit', weekday: 'long' })), p = Object.fromEntries(f.formatToParts(new Date()).map((x) => [x.type, x.value])); return `${p.hour}:${p.minute}, ${p.weekday}`; } catch (e) { return ''; } };
 const RAD = Math.PI / 180, INK = '#0a1020', DIST = 3, NEARZ = 1 / DIST; // DIST — камера на расстоянии 3 радиусов: ближнее крупнее, край уходит за горизонт
-// Размеры сцены: задаёт setScene (обычное окно, весь экран, виджеты). VW — видимая ширина без панели справа
-let W = 460, H = 460, HC = 720, FAR = 202, TOP = 58, CX = 230, FADE = 120, VW = 460, X0 = 34, X1 = 426, Q = 2, TAG = 13, FPS = 30;
-function setScene(s) { ({ W, H, HC, FAR, TOP, CX, FADE, VW, X0, X1, Q, TAG, FPS } = s); }
+// Размеры сцены: задаёт setScene (обычное окно, весь экран, виджеты). от VL до VW — часть окна, не занятая меню и разделом
+let W = 460, H = 460, HC = 720, FAR = 202, TOP = 58, CX = 230, FADE = 120, VW = 460, X0 = 34, X1 = 426, Q = 2, TAG = 13, FPS = 30, VL = 0, GLOW = 330;
+function setScene(s) { ({ W, H, HC, FAR, TOP, CX, FADE, VW, X0, X1, Q, TAG, FPS, VL, GLOW } = s); }
 const lim = (v, a, b) => Math.max(a, Math.min(b, v));
 const vec = (lon, lat) => { const c = Math.cos(lat * RAD); return [c * Math.sin(lon * RAD), Math.sin(lat * RAD), c * Math.cos(lon * RAD)]; };
 const geo = ([x, y, z]) => [Math.atan2(x, z) / RAD, Math.asin(lim(y, -1, 1)) / RAD];
@@ -72,13 +72,13 @@ class Globe {
   }
   // Новая цель камеры. st: off | connecting | on | warn | fail | lost; a, b — номера сот «Вы» и прокси
   updateView(v) {
-    const { st, ai, bi, p, box, planet, full } = v, a = DOTS[ai], b = DOTS[bi], off = st === 'off', up = !!v.up;
-    this.view = { a, b, ai, bi, st: st === 'warn' ? 'on' : st, city: v.city, warn: st === 'warn' }; this.litRGB = v.lit; this.state.planet = planet;
+    const { st, ai, bi, p, box, planet } = v, a = DOTS[ai], b = DOTS[bi], off = st === 'off', up = !!v.up;
+    this.view = { a, b, ai, bi, st: st === 'warn' ? 'on' : st, city: v.city, warn: st === 'warn', guess: v.guess }; this.litRGB = v.lit; this.state.planet = planet;
     const [lon, lat] = off ? geo(a) : geo(slerp(a, b, 0.5));
-    this.goal = { lon, lat: lim(lat - v.tilt, -36, 44), p, amb: off ? 1 : 0, r: box.near, low: 0, cx: planet ? W / 2 : CX, sw: 0, gap: st === 'lost' ? 1 : 0, top: box.top, h: up ? 262 : H, flow: st !== 'on' && st !== 'warn' ? 0 : v.busy ? 1 : 0.35 };
+    this.goal = { lon, lat: lim(lat - v.tilt, -36, 44), p, amb: off ? 1 : 0, r: box.near, low: 0, cx: planet ? W / 2 : CX, sw: 0, gap: st === 'lost' ? 1 : 0, top: box.top, h: up ? v.upH : H, flow: st !== 'on' && st !== 'warn' ? 0 : v.busy ? 1 : 0.35 };
     if (!off) Object.assign(this.goal, this.frame(a, b, lon, lat, box));
     if (!this.cur) this.cur = { ...this.goal };
-    if (planet) Object.assign(this.goal, { lon: this.cur.lon, lat: this.cur.lat, r: this.zoom, top: (full ? HC / 2 : 344) - this.zoom, h: full ? HC + 340 : 860 });
+    if (planet) Object.assign(this.goal, { lon: this.cur.lon, lat: this.cur.lat, r: this.zoom, top: v.py - this.zoom, h: v.ph });
     this.wake();
   }
   resize() { this.cv.width = Math.round(W * Q); this.cv.height = Math.round(HC * Q); this.layKey = ''; this.fk = ''; this.dirty = true; if (this.cur && this.view) this.paint(performance.now()); this.wake(); }
@@ -200,7 +200,7 @@ class Globe {
   // Соединения с серверами: по миру между крупными узлами и ваши собственные. Выключено: программы идут от вас напрямую. Включено: наружу их ведёт прокси.
   // Каждое живёт как настоящее: запрос, ответ сервера, обмен пакетами, закрытие.
   connect(g, P, now, mine, wcol, from) {
-    const seen = (n) => { const q = P(DOTS[n]); return q[2] > 0.14 && q[1] < this.cur.h - 62 && q[0] > 8 && q[0] < (this.state.planet ? W : VW) - 8; };
+    const seen = (n) => { const q = P(DOTS[n]); return q[2] > 0.14 && q[1] < this.cur.h - 62 && q[0] > (this.state.planet ? 0 : VL) + 8 && q[0] < (this.state.planet ? W : VW) - 8; };
     this.links = this.links.filter((l) => now - l.t < l.life && (l.world || l.from === from));
     if (this.nextLink === undefined || now - this.nextLink > 4000) this.nextLink = now;
     if (now >= this.nextLink && this.cur.amb > 0.5) {
@@ -279,7 +279,7 @@ class Globe {
       g.shadowColor = col; g.shadowBlur = 20; g.fillStyle = col; this.shape(g, P, CELLS[n]); g.fill(); g.shadowBlur = 0;
       g.strokeStyle = '#fff'; g.lineWidth = 1.6; g.lineJoin = 'round'; g.stroke(); };
     const big = TAG > 13, busy = [], tag = (q, text, col, up, soft) => { if (q[2] < 0 || !this.tags) return; g.font = `600 ${TAG}px Inter, 'Segoe UI', sans-serif`; const tw = g.measureText(text).width + (big ? 18 : 14), hh = big ? 12.5 : 10.5;
-      const x = lim(q[0], tw / 2 + 10, (this.state.planet ? W : VW) - tw / 2 - 10), y = up ? q[1] - (big ? 30 : 23) : q[1] + (big ? 30 : 23);
+      const x = lim(q[0], (this.state.planet ? 0 : VL) + tw / 2 + 10, (this.state.planet ? W : VW) - tw / 2 - 10), y = up ? q[1] - (big ? 30 : 23) : q[1] + (big ? 30 : 23);
       if (soft && (y < 58 || busy.some((o) => Math.abs(o[0] - x) < (o[2] + tw) / 2 + 4 && Math.abs(o[1] - y) < 24))) return; busy.push([x, y, tw]);
       g.fillStyle = 'rgba(9,14,34,.86)'; g.beginPath(); g.roundRect(x - tw / 2, y - hh, tw, hh * 2, big ? 7 : 6); g.fill();
       g.fillStyle = col; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, x, y + 0.5); };
@@ -289,7 +289,7 @@ class Globe {
     node(this.view.ai, '#6f8dff');
     if (live) tag(qb, city, warn ? '#ffd9ae' : on ? '#8ff0a4' : '#ffffff', above(qb, 0.92));
     const hitNow = this.leak && now - this.leak.t > 280 && now - this.leak.t < 2700;
-    tag(qa, hitNow ? `${this.leak.app}: прямой выход закрыт` : (on && !warn) || lost ? 'Вы (скрыто)' : 'Вы', hitNow ? '#ffb3b3' : '#ffffff', !live || above(qa, 0.08));
+    tag(qa, hitNow ? `${this.leak.app}: прямой выход закрыт` : (on && !warn) || lost ? 'Вы (скрыто)' : this.view.guess ? 'Вы (место уточняю)' : 'Вы', hitNow ? '#ffb3b3' : '#ffffff', !live || above(qa, 0.08));
     if (this.over || this.demo >= 0) this.hover(g, P, tag);
     else if (c.amb > 0.5) { // имя программы у сервера, к которому она только что подключилась
       const mine = this.links.filter((l) => l.app && now - l.t > 700 && now - l.t < 3400).sort((x, y) => y.t - x.t).slice(0, this.live ? 2 : 3);
@@ -298,8 +298,8 @@ class Globe {
   }
   // Свет планеты на окно
   ground(g) {
-    const big = TAG > 13, c = this.cur, want = this.litRGB, t = this.tint = !this.tint || this.calm || !this.live ? [...want] : this.tint.map((x, i) => x + (want[i] - x) * 0.06), col = (a) => `rgba(${t[0] | 0},${t[1] | 0},${t[2] | 0},${a})`;
-    if (c.h < HC) { const q = g.createRadialGradient(this.cur.cx, c.h - 70, 0, this.cur.cx, c.h - 70, big ? 620 : 330); q.addColorStop(0, col(0.15)); q.addColorStop(0.5, col(0.06)); q.addColorStop(1, col(0)); g.fillStyle = q; g.fillRect(0, 0, W, HC); }
+    const c = this.cur, want = this.litRGB, t = this.tint = !this.tint || this.calm || !this.live ? [...want] : this.tint.map((x, i) => x + (want[i] - x) * 0.06), col = (a) => `rgba(${t[0] | 0},${t[1] | 0},${t[2] | 0},${a})`;
+    if (c.h < HC) { const q = g.createRadialGradient(this.cur.cx, c.h - 70, 0, this.cur.cx, c.h - 70, GLOW); q.addColorStop(0, col(0.15)); q.addColorStop(0.5, col(0.06)); q.addColorStop(1, col(0)); g.fillStyle = q; g.fillRect(0, 0, W, HC); }
   }
   shield(g, P, now) {
     const L = this.leak; if (!L) return; const t = now - L.t; if (t > 2900 || t < 0) { if (t > 2900) this.leak = null; return; }
@@ -313,7 +313,7 @@ class Globe {
   }
   // Камера: самый близкий вид, при котором весь маршрут виден между заголовком окна и кнопкой
   frame(a, b, lon, lat, box) {
-    const key = [...a, ...b, box.top].join(); if (key === this.fk) return this.fv;
+    const key = [...a, ...b, box.top, box.near, box.hi, CX, X0, X1].join(); if (key === this.fk) return this.fv;
     const keep = this.cur, pts = Array.from({ length: 13 }, (_, i) => slerp(a, b, i / 12)), lift = 0.06 + 0.19 * Math.acos(lim(dot3(a, b), -1, 1));
     let best = null;
     for (let r = box.near; r >= box.far && !best; r -= 9) {
@@ -342,13 +342,13 @@ class Globe {
     const l = this.links.find((x) => x.app && x.to === n), q = P(DOTS[n]);
     if (planet) { // режим осмотра: регион и его местное время
       g.fillStyle = 'rgba(255,255,255,.6)'; this.shape(g, P, CELLS[n]); g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 1.6; g.stroke();
-      const name = TITLE[n], time = timeAt(n), who = n === ai ? (st === 'on' ? 'Ваш настоящий IP' : 'Ваш IP') : st !== 'off' && n === bi ? 'Прокси' : l ? l.app : '';
+      const name = TITLE[n], time = timeAt(n), who = n === ai ? (st === 'on' ? 'Ваш настоящий IP' : this.view.guess ? 'Место уточняю' : 'Ваш IP') : st !== 'off' && n === bi ? 'Прокси' : l ? l.app : '';
       g.font = "600 15px Inter, 'Segoe UI', sans-serif"; const w1 = g.measureText(name).width; g.font = "500 13px Inter, 'Segoe UI', sans-serif"; const line = who ? `${time}  ·  ${who}` : time, tw = Math.max(w1, g.measureText(line).width) + 24;
-      const x = lim(q[0], tw / 2 + 10, (this.state.planet ? W : VW) - tw / 2 - 10), y = q[1] > 128 ? q[1] - 46 : q[1] + 46;
+      const x = lim(q[0], (this.state.planet ? 0 : VL) + tw / 2 + 10, (this.state.planet ? W : VW) - tw / 2 - 10), y = q[1] > 128 ? q[1] - 46 : q[1] + 46;
       g.shadowColor = 'rgba(0,0,0,.45)'; g.shadowBlur = 14; g.shadowOffsetY = 8; g.fillStyle = 'rgba(12,19,44,.96)'; g.beginPath(); g.roundRect(x - tw / 2, y - 25, tw, 50, 9); g.fill(); g.shadowBlur = 0; g.shadowOffsetY = 0;
       g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = '#fff'; g.font = "600 15px Inter, 'Segoe UI', sans-serif"; g.fillText(name, x, y - 9); g.fillStyle = '#b9c5e2'; g.font = "500 13px Inter, 'Segoe UI', sans-serif"; g.fillText(line, x, y + 11); return;
     }
-    if (n === ai) return tag(q, `${TITLE[n]}, по вашему IP`, '#ffffff', true);
+    if (n === ai) return tag(q, this.view.guess ? 'Место по IP пока не известно' : `${TITLE[n]}, по вашему IP`, '#ffffff', true);
     if (st === 'on' && n === bi && this.state.ping) return tag(q, `Пинг ${this.state.ping} мс`, '#8ff0a4', true);
     if (l) { g.strokeStyle = '#fff'; g.lineWidth = 1.4; this.shape(g, P, CELLS[n]); g.stroke(); tag(q, `${l.app}, ${TITLE[n]}`, '#ffffff', true); }
   }

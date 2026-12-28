@@ -42,19 +42,40 @@ function at(lat, lon) {
 }
 
 /**
- * Ваше место по IP — для точки «Вы». Спрашивается только при выключенном туннеле, как это делает любая
+ * Ваше место по IP — для точки «Вы». Спрашивается, только пока сеть открыта напрямую, как это делает любая
  * открытая страница. Сервисы нарочно не те, что определяют место прокси: ни один из них не видит оба адреса.
  * Ответ живёт только в памяти, на диск не пишется.
+ *
+ * Базы ошибаются по-разному, а не зная города, отдают центр страны (для России это Москва). Поэтому
+ * ответы без города отбрасываются, а из остальных побеждает место, на котором сошлось больше баз.
  */
-async function detectOwnPlace(sig) {
-  const ask = async (url) => {
-    const r = await fetch(url, { signal: AbortSignal.any([AbortSignal.timeout(7000), sig]), headers: { Accept: 'application/json' } });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    const p = at(...(({ latitude, longitude }) => [latitude, longitude])(await r.json()));
-    if (p.lat === undefined) throw new Error('нет координат');
-    return p;
-  };
-  return ask('https://get.geojs.io/v1/ip/geo.json').catch(() => ask('https://api.ip.sb/geoip'));
+const OWN_SOURCES = [
+  { weight: 3, url: 'https://ipinfo.io/json', read: (j) => ({ city: j.city, ...at(...String(j.loc || '').split(',')) }) },
+  { weight: 2, url: 'https://api.sypexgeo.net/json/', read: (j) => ({ city: j.city && j.city.name_ru, ...at(j.city && j.city.lat, j.city && j.city.lon) }) },
+  { weight: 2, url: 'https://free.freeipapi.com/api/json', read: (j) => ({ city: j.cityName, ...at(j.latitude, j.longitude) }) },
+  { weight: 1, url: 'https://get.geojs.io/v1/ip/geo.json', read: (j) => (Number(j.accuracy) > 200 ? {} : { city: j.city, ...at(j.latitude, j.longitude) }) },
+];
+const KM = (a, b) => { const r = Math.PI / 180, h = Math.sin((b.lat - a.lat) * r / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin((b.lon - a.lon) * r / 2) ** 2; return 12742 * Math.asin(Math.sqrt(h)); };
+/** Из ответов разных баз — место, на котором сошлось больше всего. votes: [{city, lat, lon, weight}] */
+function pickPlace(votes) {
+  const good = votes.filter((v) => v && v.lat !== undefined && v.city && v.city !== '-');
+  if (!good.length) return null;
+  const score = (v) => good.reduce((n, o) => n + (KM(v, o) < 120 ? o.weight : 0), 0) + v.weight / 100;
+  const best = good.reduce((a, b) => (score(b) > score(a) ? b : a));
+  return { lat: best.lat, lon: best.lon, city: best.city };
+}
+async function detectOwnPlace(sig, ms = 5000) {
+  const stop = AbortSignal.any([AbortSignal.timeout(ms), sig]);
+  const votes = await Promise.all(OWN_SOURCES.map(async ({ url, weight, read }) => {
+    try {
+      const r = await fetch(url, { signal: stop, headers: { Accept: 'application/json' } });
+      return r.ok ? { ...read(await r.json()), weight } : null;
+    } catch { return null; }
+  }));
+  if (sig.aborted && !votes.some(Boolean)) throw new Error('прервано');
+  const p = pickPlace(votes);
+  if (!p) throw new Error('сервисы не знают город по этому IP');
+  return p;
 }
 
 /** Часовой пояс по внешнему IP. Запрос идёт ЧЕРЕЗ туннель, т.е. определяется по IP прокси. */
@@ -62,7 +83,6 @@ async function detectProxyTimezone() {
   const sources = [
     async () => { const j = await getJson('https://ipwho.is/?lang=ru'); if (j.success === false) throw new Error(j.message); return { iana: j.timezone?.id, ip: j.ip, place: [j.city, j.country].filter(Boolean).join(', '), ...at(j.latitude, j.longitude) }; },
     async () => { const j = await getJson('https://ipapi.co/json/'); return { iana: j.timezone, ip: j.ip, place: [j.city, j.country_name].filter(Boolean).join(', '), ...at(j.latitude, j.longitude) }; },
-    async () => { const j = await getJson('https://ipinfo.io/json'); return { iana: j.timezone, ip: j.ip, place: [j.city, j.country].filter(Boolean).join(', '), ...at(...String(j.loc || '').split(',')) }; },
   ];
   // все сервисы одновременно — берём первый корректный ответ
   try {
@@ -176,4 +196,4 @@ $win`, 60000);
   return r;
 }
 
-module.exports = { detectProxyTimezone, ianaToWindows, apply, applyIana, restore, currentWindowsZone, FALLBACK, detectOwnPlace };
+module.exports = { detectProxyTimezone, ianaToWindows, apply, applyIana, restore, currentWindowsZone, FALLBACK, detectOwnPlace, pickPlace };

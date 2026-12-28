@@ -53,10 +53,36 @@ assert.ok(new RegExp(ex.route.rules[exIdx].process_path_regex[0].replace('(?i)',
 assert.strictEqual(ex.route.final, 'proxy', 'всё остальное — через прокси');
 assert.strictEqual(c.outbounds.length, 1, 'без исключений прямого выхода нет');
 
+// FakeIP + стек mixed (так подключается по умолчанию с 0.18)
+const fk = buildConfig({ ...base, protocol: 'socks5', port: 1080, fakeIp: true, cacheFile: 'C:\\ProgramData\\STunnel\\fakeip.db', stack: 'mixed' });
+assert.strictEqual(fk.inbounds[0].stack, 'mixed');
+assert.ok(fk.dns.servers.some((x) => x.type === 'fakeip' && x.inet4_range === '198.18.0.0/15'));
+assert.strictEqual(fk.dns.servers.find((x) => x.tag === 'doh').detour, 'proxy', 'настоящий DNS по-прежнему через прокси');
+const fr = fk.dns.rules;
+const fakeIdx = fr.findIndex((r) => r.server === 'fakeip');
+assert.ok(fakeIdx === fr.length - 1, 'FakeIP — последнее правило, после исключений');
+assert.ok(fr.slice(0, fakeIdx).some((r) => (r.domain || []).includes('whoami.akamai.net')), 'проверка DNS получает настоящий ответ');
+assert.ok(fr.slice(0, fakeIdx).some((r) => (r.domain_suffix || []).includes('local')), 'локальная сеть не в FakeIP');
+assert.ok(fk.route.rules.some((r) => r.network === 'udp' && r.action === 'resolve'), 'UDP: настоящий IP через DoH');
+assert.strictEqual(fk.experimental.cache_file.store_fakeip, true);
+assert.strictEqual(fk.route.final, 'proxy');
+assert.strictEqual(fk.outbounds.length, 1, 'мимо прокси выхода нет');
+// FakeIP + исключения: исключения получают настоящие DNS-ответы
+const fe = buildConfig({ ...base, fakeIp: true, stack: 'mixed', excluded: [{ type: 'exe', path: 'C:\\Games\\g.exe' }] });
+const feIdx = fe.dns.rules.findIndex((r) => r.process_path_regex);
+assert.ok(feIdx >= 0 && feIdx < fe.dns.rules.findIndex((r) => r.server === 'fakeip'));
+assert.strictEqual(fe.route.default_domain_resolver, 'doh');
+assert.ok(!fe.route.rules.some((r) => r.action === 'resolve'), 'HTTP(S): UDP отклоняется, resolve не нужен');
+// по умолчанию в buildConfig — без FakeIP и gvisor (совместимость)
+assert.strictEqual(c.inbounds[0].stack, 'gvisor');
+assert.ok(!c.dns.rules && !c.experimental);
+
 const i = process.argv.indexOf('--write');
 if (i > 0) {
   fs.writeFileSync(process.argv[i + 1], JSON.stringify(c, null, 2));
   fs.writeFileSync(process.argv[i + 1].replace(/\.json$/, '-socks.json'), JSON.stringify(sk, null, 2));
   fs.writeFileSync(process.argv[i + 1].replace(/\.json$/, '-excl.json'), JSON.stringify(ex, null, 2));
+  fs.writeFileSync(process.argv[i + 1].replace(/\.json$/, '-fakeip.json'), JSON.stringify(fk, null, 2));
+  fs.writeFileSync(process.argv[i + 1].replace(/\.json$/, '-fakeip-excl.json'), JSON.stringify(fe, null, 2));
 }
 console.log('config tests: OK');

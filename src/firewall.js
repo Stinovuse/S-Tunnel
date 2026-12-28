@@ -17,6 +17,8 @@ const GROUP = 'STunnel';
 const LAN = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.254.0.0/16',
   '224.0.0.0/4', 'fe80::/10', 'ff00::/8'];
 
+// подсеть туннеля (адреса TUN /30 и /126): откуда стек mixed передаёт ядру соединения программ
+const TUN_NETS = ['172.31.249.0/30', 'fdfe:5354:4e4c:1::/126'];
 const q = (s) => `'${String(s).replace(/'/g, "''")}'`;
 const { complement } = require('./addr');
 const qList = (arr) => arr.map(q).join(',');
@@ -87,6 +89,7 @@ async function isActive() {
  * @param {boolean} o.allowLan
  * @param {boolean} o.udp       SOCKS5: разрешить ядру UDP к серверу прокси
  * @param {boolean} o.direct    есть приложения-исключения: ядру разрешён прямой выход
+ * @param {boolean} [o.systemStack]  стек mixed: TCP-соединения программ Windows передаёт ядру как входящие
  */
 // Быстрая работа с правилами через COM HNetCfg.FwPolicy2 (в десятки раз быстрее
 // командлетов NetSecurity, которые на сотнях правил занимали ~15 секунд).
@@ -113,6 +116,14 @@ function Set-Outbound([int]$v, [string]$out) {
   $in = if ($fw.BlockAllInboundTraffic($v)) { 'blockinboundalways' } elseif ($fw.DefaultInboundAction($v) -eq 0) { 'blockinbound' } else { 'allowinbound' }
   $pn = @{ 1 = 'domainprofile'; 2 = 'privateprofile'; 4 = 'publicprofile' }[$v]
   & netsh.exe advfirewall set $pn firewallpolicy ($in + ',' + $out) | Out-Null
+}
+function Add-FwIn([string]$name, [string]$app, [int]$proto, [string]$remote, [string]$local) {
+  $r = New-Object -ComObject HNetCfg.FWRule
+  $r.Name = $name; $r.Grouping = '${GROUP}'; $r.Direction = 1; $r.Action = 1; $r.Profiles = 0x7FFFFFFF
+  $r.ApplicationName = $app; $r.Protocol = $proto
+  $r.RemoteAddresses = $remote; $r.LocalAddresses = $local
+  $r.Enabled = $true
+  $fw.Rules.Add($r)
 }
 function Add-FwBlock([string]$name, [int]$proto, [string]$local, [string]$remote, [string]$rport) {
   $r = New-Object -ComObject HNetCfg.FWRule
@@ -215,6 +226,9 @@ Add-FwRule 'STunnel: DHCP' '' 17 '' '67' '' '68'
 Add-FwRule 'STunnel: DHCPv6' '' 17 '' '547' '' '546'
 ${o.udp ? `Add-FwRule 'STunnel: ядро -> прокси (UDP)' ${q(o.corePath)} 17 ${q(o.proxyIp)} '' '' ''` : ''}
 ${o.direct ? `Add-FwRule 'STunnel: ядро -> напрямую (исключения)' ${q(o.corePath)} 256 '' '' '' ''` : ''}
+${o.systemStack ? `# Стек mixed: Windows отдаёт ядру соединения программ как ВХОДЯЩИЕ на адрес туннеля.
+# Разрешаем только sing-box.exe, только TCP и только внутри подсети туннеля — снаружи она недоступна.
+Add-FwIn 'STunnel: ядро <- программы (стек mixed)' ${q(o.corePath)} 6 ${q(TUN_NETS.join(','))} ${q(`${TUN_V4},${TUN_V6}`)}` : ''}
 ${o.allowLan ? `Add-FwRule 'STunnel: локальная сеть' '' 256 ${q(LAN.join(','))} '' '' ''` : ''}
 if ($fast) {
   Add-FwBlock 'STunnel: запрет мимо туннеля (TCP)' 6 ${q(local)} ${q(remote)} ''

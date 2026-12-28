@@ -128,6 +128,10 @@
         <h2>Параметры</h2>
         <label class="switch"><input id="syncTimezone" type="checkbox"><span>Часовой пояс как у прокси</span></label>
         <label class="switch"><input id="allowLan" type="checkbox"><span>Локальная сеть мимо прокси (принтеры, NAS)</span></label>
+        <label class="switch"><input id="fakeIp" type="checkbox"><span>Быстрый DNS (FakeIP)</span></label>
+        <div class="note">Сайты открываются без ожидания DNS: адрес по имени сайта находит прокси.</div>
+        <label class="switch"><input id="fastStack" type="checkbox"><span>Быстрый сетевой стек (mixed)</span></label>
+        <div class="note">TCP обрабатывает сетевой стек Windows — меньше нагрузка на процессор. Если не заработает, S Tunnel сам вернёт совместимый.</div>
         <details>
           <summary>DNS-сервер</summary>
           <label>DNS-over-HTTPS (IP, запросы идут через прокси)<input id="dnsServer" placeholder="1.1.1.1"></label>

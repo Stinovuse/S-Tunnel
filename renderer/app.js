@@ -50,6 +50,8 @@ function fillSettings(s) {
   $('allowLan').checked = !!s.allowLan;
   $('autoConnect').checked = !!s.autoConnect;
   $('syncTimezone').checked = s.syncTimezone !== false;
+  $('fakeIp').checked = s.fakeIp !== false;
+  $('fastStack').checked = s.fastStack !== false;
   $('dnsServer').value = s.dnsServer || '1.1.1.1';
   $('protoValue').textContent = s.host ? (PROTO_NAME[s.protocol] || s.protocol) : 'не настроен';
 }
@@ -59,7 +61,7 @@ async function save({ quiet = false } = {}) {
     const s = await api.save({
       host: $('host').value, port: $('port').value, username: $('username').value,
       password: $('password').value, protocol: $('protocol').value, allowLan: $('allowLan').checked,
-      syncTimezone: $('syncTimezone').checked, dnsServer: $('dnsServer').value.trim(),
+      syncTimezone: $('syncTimezone').checked, fakeIp: $('fakeIp').checked, fastStack: $('fastStack').checked, dnsServer: $('dnsServer').value.trim(),
     });
     fillSettings(s);
     if (!quiet) toast(current === 'on' ? 'Сохранено. Переподключитесь, чтобы применить.' : 'Сохранено');
@@ -68,7 +70,7 @@ async function save({ quiet = false } = {}) {
 }
 $('save').onclick = () => save();
 // переключатели сохраняются сразу
-['syncTimezone', 'allowLan'].forEach((id) => { $(id).onchange = () => { if ($('host').value) save(); }; });
+['syncTimezone', 'allowLan', 'fakeIp', 'fastStack'].forEach((id) => { $(id).onchange = () => { if ($('host').value) save(); }; });
 
 // ---------- режим работы и запуск с Windows ----------
 function setMode(m) {
@@ -449,6 +451,7 @@ api.onHealth((h) => { health = h; renderHome(); });
 api.onUpdate(renderUpdate);
 api.onLog(addLog);
 api.onToast(toast);
+api.onSettings((s) => fillSettings(s));
 api.onShowTab(showTab);
 
 api.init().then(async (d) => {

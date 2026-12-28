@@ -32,7 +32,15 @@ const PRIVATE_RANGES = [
  * @param {string} o.dnsServer    IP DoH-сервера, например 1.1.1.1
  * @param {string} [o.logLevel]
  * @param {Array<{type:'dir'|'exe'|'pkg', path:string}>} [o.excluded]  приложения-исключения: идут напрямую
+ * @param {boolean} [o.fakeIp]     FakeIP: DNS отвечает мгновенно служебным адресом, имя сайта резолвит прокси
+ * @param {string}  [o.cacheFile]  где хранить таблицу FakeIP (переживает переподключения)
+ * @param {'mixed'|'gvisor'} [o.stack]  сетевой стек TUN: mixed — TCP стеком Windows (быстрее), gvisor — совместимый
  */
+// Служебные домены проверок: им нужен настоящий DNS-ответ (иначе проверка DNS увидит FakeIP)
+const REAL_DNS_DOMAINS = ['whoami.akamai.net'];
+// Имена локальной сети — не в FakeIP
+const LOCAL_SUFFIXES = ['local', 'lan', 'home.arpa', 'internal', 'localhost'];
+const FAKEIP_V4 = '198.18.0.0/15';
 const PROTOCOLS = ['http', 'https', 'socks5'];
 
 // Регулярки путей процессов (RE2) для исключений
@@ -71,6 +79,9 @@ function buildConfig(o) {
   // Исключения: эти приложения идут напрямую (без прокси, с вашим обычным IP), TCP и UDP
   const excl = exclusionRegexes(o.excluded);
   if (excl.length) rules.push({ process_path_regex: excl, action: 'route', outbound: 'direct' });
+  // FakeIP + UDP: имя сайта в UDP-пакетах SOCKS5-сервер может не поддерживать —
+  // для UDP узнаём настоящий IP сами (DoH через прокси, как без FakeIP). TCP идёт с именем сайта.
+  if (o.fakeIp && supportsUdp(protocol)) rules.push({ network: 'udp', action: 'resolve', server: 'doh' });
   // Для HTTP(S) UDP отклоняем (QUIC, WebRTC/STUN, игры) — пусть программы падают на TCP
   if (!supportsUdp(protocol)) rules.push({ network: 'udp', action: 'reject' });
   rules.push({ ip_is_private: true, action: 'reject' });
@@ -83,28 +94,45 @@ function buildConfig(o) {
     mtu: 1500,
     auto_route: true,
     strict_route: true, // на Windows: блок DNS (53) мимо TUN через WFP
-    stack: 'gvisor',
+    stack: o.stack === 'mixed' ? 'mixed' : 'gvisor',
   };
   if (o.allowLan) tun.route_exclude_address = PRIVATE_RANGES;
 
+  const dns = {
+    servers: [
+      { type: 'https', tag: 'doh', server: o.dnsServer || '1.1.1.1', detour: 'proxy' },
+    ],
+    final: 'doh',
+    strategy: 'ipv4_only',
+  };
+  if (o.fakeIp) {
+    dns.servers.push({ type: 'fakeip', tag: 'fakeip', inet4_range: FAKEIP_V4 });
+    dns.rules = [
+      // настоящие ответы: служебные домены проверок, локальная сеть, приложения-исключения (идут напрямую)
+      { domain: REAL_DNS_DOMAINS, action: 'route', server: 'doh' },
+      { domain_suffix: LOCAL_SUFFIXES, action: 'route', server: 'doh' },
+      { domain_regex: ['^[^.]+$'], action: 'route', server: 'doh' }, // имена без точки (принтер, NAS)
+      ...(excl.length ? [{ process_path_regex: excl, action: 'route', server: 'doh' }] : []),
+      // остальные A-запросы — мгновенный служебный адрес; короткий TTL, чтобы после отключения он быстро забывался
+      { query_type: ['A'], action: 'route', server: 'fakeip', rewrite_ttl: 10 },
+    ];
+  }
+
   return {
     log: { level: o.logLevel || 'info', timestamp: true },
-    dns: {
-      servers: [
-        { type: 'https', tag: 'doh', server: o.dnsServer || '1.1.1.1', detour: 'proxy' },
-      ],
-      final: 'doh',
-      strategy: 'ipv4_only',
-    },
+    dns,
     inbounds: [tun],
     outbounds: excl.length ? [proxy, { type: 'direct', tag: 'direct' }] : [proxy],
     route: {
       auto_detect_interface: true, // сокеты самого ядра привязаны к физ. адаптеру — без петли
       ...(excl.length ? { find_process: true } : {}),
+      // прямой выход по имени сайта (исключения) — адрес узнаём тем же DoH через прокси
+      ...(excl.length ? { default_domain_resolver: 'doh' } : {}),
       rules,
       final: 'proxy',
     },
+    ...(o.fakeIp && o.cacheFile ? { experimental: { cache_file: { enabled: true, path: o.cacheFile, store_fakeip: true } } } : {}),
   };
 }
 
-module.exports = { buildConfig, supportsUdp, PROTOCOLS, exclusionRegexes, TUN_NAME, TUN_V4, TUN_V6, PRIVATE_RANGES };
+module.exports = { buildConfig, supportsUdp, PROTOCOLS, exclusionRegexes, TUN_NAME, TUN_V4, TUN_V6, PRIVATE_RANGES, FAKEIP_V4, REAL_DNS_DOMAINS };

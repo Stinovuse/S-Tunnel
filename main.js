@@ -2,7 +2,7 @@
 const { app, BrowserWindow, Tray, Menu, ipcMain, safeStorage, nativeImage, dialog, shell, Notification } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const { Tunnel } = require('./src/tunnel');
+const { Tunnel, FAKEIP_DB } = require('./src/tunnel');
 const { PROTOCOLS } = require('./src/core-config');
 const firewall = require('./src/firewall');
 const tz = require('./src/timezone');
@@ -25,7 +25,7 @@ const emergencyScript = app.isPackaged
 
 const DEFAULTS = {
   host: '', port: 8080, protocol: 'http', username: '', passwordEnc: '',
-  allowLan: false, dnsServer: '1.1.1.1', autoConnect: false, autostart: false, mode: 'full', cachedIp: '', guardedApps: [], excludedApps: [], syncTimezone: true,
+  allowLan: false, dnsServer: '1.1.1.1', autoConnect: false, autostart: false, mode: 'full', fakeIp: true, fastStack: true, cachedIp: '', guardedApps: [], excludedApps: [], syncTimezone: true,
   bypass: {},
 };
 const BYPASS_DEFAULTS = { enabled: false, zapret: true, tg: true, strategy: 'general.bat', pauseWithTunnel: true, autoUpdate: true,
@@ -77,6 +77,13 @@ let tray = null;
 let quitting = false;
 const logBuf = [];
 const tunnel = new Tunnel({ corePath, workDir: path.join(userDir, 'core') });
+// Быстрый стек не заработал на этом компьютере — запоминаем, чтобы не терять время при каждом подключении
+tunnel.on('stack-fallback', () => {
+  const s = loadSettings(); s.fastStack = false; saveSettings(s);
+  send('settings', publicSettings(s));
+  send('toast', 'Быстрый сетевой стек не заработал на этом компьютере — включён совместимый');
+});
+const removeFakeIpTable = () => { try { fs.rmSync(FAKEIP_DB, { force: true }); } catch {} };
 
 const send = (ch, data) => { if (win && !win.isDestroyed()) win.webContents.send(ch, data); };
 let updating = false;
@@ -418,6 +425,7 @@ ipcMain.handle('save-settings', (_e, inc) => {
   Object.assign(s, {
     host: inc.host.trim(), port, protocol: PROTOCOLS.includes(inc.protocol) ? inc.protocol : 'http', username: (inc.username || '').trim(),
     allowLan: !!inc.allowLan, syncTimezone: inc.syncTimezone !== false,
+    fakeIp: inc.fakeIp !== false, fastStack: inc.fastStack !== false,
     dnsServer: /^[0-9.]+$/.test(inc.dnsServer || '') ? inc.dnsServer : '1.1.1.1',
   });
   if (typeof inc.password === 'string' && inc.password !== '') {
@@ -635,6 +643,7 @@ app.whenReady().then(async () => {
   health.start();
   bypass.start();
   const afterUpdate = updater.consumeReconnectFlag();
+  if (!afterUpdate) removeFakeIpTable(); // остатки после сбоя/выключения компьютера
   afterUpdateReconnect = afterUpdate;
   if (afterUpdate) tunnel.log(`Обновлено до версии ${app.getVersion()}. Переподключаюсь…`);
   if (s.mode !== 'bypass' && (s.autoConnect || afterUpdate) && s.host) doConnect().catch(() => {});
@@ -651,9 +660,11 @@ app.on('before-quit', async (e) => {
     if (loadSettings().bypass.enabled) { e.preventDefault(); await bypass.stopAll().catch(() => {}); app.quit(); return; }
   }
   // при обновлении НЕ снимаем kill switch: новая версия сама переподключится
+  if (!updating && tunnel.state === 'off') removeFakeIpTable(); // таблица FakeIP = список посещённых сайтов
   if (updating || tunnel.state === 'off' || app.__cleaned) return;
   e.preventDefault();
   try { await tunnel.disconnect(); } catch { /* kill switch останется — это безопасно */ }
+  removeFakeIpTable();
   app.__cleaned = true;
   app.quit();
 });

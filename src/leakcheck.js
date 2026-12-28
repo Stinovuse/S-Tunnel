@@ -136,8 +136,9 @@ function stunMappedIp(host, port, ms = 4000) {
     const req = Buffer.concat([Buffer.from([0x00, 0x01, 0x00, 0x00, 0x21, 0x12, 0xa4, 0x42]), tid]);
     const sock = dgram.createSocket('udp4');
     let finished = false;
+    let resend = null;
     const done = (err, ip) => {
-      if (finished) return; finished = true; clearTimeout(t);
+      if (finished) return; finished = true; clearTimeout(t); clearInterval(resend);
       try { sock.close(); } catch {}
       err ? reject(err) : resolve(ip);
     };
@@ -161,13 +162,18 @@ function stunMappedIp(host, port, ms = 4000) {
       }
       done(new Error('ответ STUN без адреса'));
     });
-    sock.send(req, port, host, (e) => { if (e) done(e); });
+    // Первый UDP-пакет через SOCKS5 часто теряется (пока прокси открывает UDP-канал) —
+    // повторяем запрос до 3 раз. Повторы только повышают шанс заметить UDP, в т.ч. утечку.
+    let sent = 0;
+    const send = () => { if (finished || sent >= 3) return; sent += 1; sock.send(req, port, host, (e) => { if (e) done(e); }); };
+    send();
+    resend = setInterval(send, Math.max(500, Math.floor(ms / 3.5)));
   });
 }
 
 async function udpPublicIp() {
   // оба STUN-сервера одновременно, берём первый ответ
-  return Promise.any([stunMappedIp('stun.cloudflare.com', 3478, 3000), stunMappedIp('stun.l.google.com', 19302, 3000)]);
+  return Promise.any([stunMappedIp('stun.cloudflare.com', 3478, 4000), stunMappedIp('stun.l.google.com', 19302, 4000)]);
 }
 
 /**

@@ -27,6 +27,7 @@ contextBridge.exposeInMainWorld('stunnel', {
   proxyInfo: () => ipcRenderer.invoke('proxy-info'),
   onHealth: (cb) => ipcRenderer.on('health', (_e, d) => cb(d)),
   onLog: (cb) => ipcRenderer.on('log', (_e, d) => cb(d)),
+  onSettings: (cb) => ipcRenderer.on('settings', (_e, d) => cb(d)),
   onToast: (cb) => ipcRenderer.on('toast', (_e, d) => cb(d)),
   savePrefs: (o) => ipcRenderer.invoke('save-prefs', o),
   bypassStatus: () => ipcRenderer.invoke('bypass-status'),

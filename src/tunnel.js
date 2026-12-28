@@ -13,6 +13,21 @@ const leak = require('./leakcheck');
 const session = require('./session');
 
 const MAX_RESTARTS = 5;
+// Таблица FakeIP («198.18.x.x = сайт»): переживает перезапуски ядра, удаляется при выходе из S Tunnel.
+// Папка доступна только Администраторам и SYSTEM.
+const FAKEIP_DB = path.join(process.env.ProgramData || 'C:\\ProgramData', 'STunnel', 'fakeip.db');
+
+/** Полный путь через туннель: HTTP-запрос к 1.1.1.1 (по IP, без DNS). true — ответ пришёл. */
+function probeTcp(ms = 6000) {
+  return new Promise((resolve) => {
+    const http = require('http');
+    const req = http.get({ host: '1.1.1.1', port: 80, path: '/cdn-cgi/trace', agent: false, timeout: ms, headers: { Connection: 'close' } }, (res) => {
+      res.resume(); resolve(true);
+    });
+    req.on('timeout', () => { req.destroy(); resolve(false); });
+    req.on('error', () => resolve(false));
+  });
+}
 
 // Отпечатки реальных IP: сам адрес НЕ хранится — только SHA-256 с солью, по которым
 // можно проверить «это ваш IP?», но нельзя узнать сам адрес. Нужны, чтобы проверки
@@ -91,6 +106,8 @@ class Tunnel extends EventEmitter {
         dns.promises.lookup(s.host, { family: 4 }),
         new Promise((_, rej) => setTimeout(() => rej(new Error('таймаут DNS')), 6000)),
       ]);
+      // служебный адрес FakeIP (из кэша DNS Windows при переподключении) — это не настоящий IP прокси
+      if (/^198\.(18|19)\./.test(r.address)) throw new Error('получен служебный адрес FakeIP');
       return r.address;
     } catch (e) {
       // Если kill switch уже активен (например, после сбоя), DNS заблокирован — берём кэш
@@ -136,7 +153,9 @@ class Tunnel extends EventEmitter {
       this.log('Включаю kill switch (Windows Firewall)…');
       // правила брандмауэра и очистка старых адресов туннеля — одновременно
       const cleanup = firewall.cleanupTunAddresses();
-      this.fwParams = { corePath: this.corePath, proxyIp, proxyPort: settings.port, allowLan: settings.allowLan, udp: supportsUdp(settings.protocol), direct: (settings.excludedApps || []).length > 0 };
+      // Стек mixed (TCP — стеком Windows) быстрее; если на этом компьютере он не работает — откат на gVisor ниже
+      let stack = settings.fastStack !== false ? 'mixed' : 'gvisor';
+      this.fwParams = { corePath: this.corePath, proxyIp, proxyPort: settings.port, allowLan: settings.allowLan, udp: supportsUdp(settings.protocol), direct: (settings.excludedApps || []).length > 0, systemStack: stack === 'mixed' };
       // Kill switch и (если есть в кэше) часовой пояс прокси — одновременно
       const [ksOut] = await Promise.all([
         step('kill switch', firewall.enable(this.fwParams)),
@@ -145,22 +164,43 @@ class Tunnel extends EventEmitter {
       const ksLine = String(ksOut || '').split(/\r?\n/).filter(Boolean).pop() || '';
       if (ksLine.startsWith('ok: ')) this.log(`Kill switch: ${ksLine.slice(4)}`);
 
-      const cfg = buildConfig({
+      const makeCfg = (st) => JSON.stringify(buildConfig({
         proxyIp, port: settings.port, protocol: settings.protocol, sni: net.isIP(settings.host) ? '' : settings.host,
         username: settings.username, password: settings.password,
         allowLan: settings.allowLan, dnsServer: settings.dnsServer, excluded: settings.excludedApps || [],
-      });
-      this.cfgJson = JSON.stringify(cfg, null, 2); // только в памяти
+        fakeIp: settings.fakeIp !== false, cacheFile: FAKEIP_DB, stack: st,
+      }), null, 2);
+      this.cfgJson = makeCfg(stack); // только в памяти
 
       await step('очистка адаптера', cleanup);
       await step('запуск ядра', this.spawnCore());
       this.proxyIp = proxyIp;
       // Сброс старых соединений и часовой пояс прокси — одновременно, ДО статуса «включено»:
       // приложения «Только через S Tunnel» получат сеть, только когда монитор проверит ВСЕ пункты
-      await Promise.all([
+      const [, , stackOk] = await Promise.all([
         step('сброс старых соединений', this.resetOldConnections()),
         this.afterConnect ? step('часовой пояс', this.afterConnect().catch((e) => this.log(`После подключения: ${e.message}`))) : null,
+        stack === 'mixed' ? step('проверка стека', probeTcp()) : true,
       ]);
+      if (!stackOk) {
+        // Стек mixed не пропустил соединение — пробуем совместимый gVisor
+        this.log('Быстрый сетевой стек (mixed) не пропускает соединения — переключаюсь на совместимый (gVisor)…');
+        stack = 'gvisor';
+        this.gen += 1; // старое ядро останавливаем намеренно — это не сбой
+        const old = this.proc;
+        const exited = old ? new Promise((r) => { old.once('exit', r); setTimeout(r, 5000); }) : null;
+        this.killCore();
+        await exited; // адаптер освобождается только после выхода старого ядра
+        this.cfgJson = makeCfg(stack);
+        await step('ядро (gVisor)', this.startCore());
+        if (await probeTcp()) {
+          this.log('С gVisor соединения проходят — быстрый стек на этом компьютере выключен (можно включить снова в Настройках).');
+          this.emit('stack-fallback');
+        } else {
+          this.log('Соединения не проходят и с gVisor — похоже, не отвечает сам прокси.');
+        }
+      }
+      this.stack = stack;
       this.connectedAt = Date.now();
       this.log(`Туннель поднят за ${((Date.now() - t0) / 1000).toFixed(1)} с (${times.join(' с, ')} с), проверяю защиту…`);
       this.setState('on');
@@ -320,6 +360,8 @@ class Tunnel extends EventEmitter {
     }
     this.log('Восстанавливаю исходные правила брандмауэра…');
     try { await firewall.disable(); } catch (e) { this.log(`Ошибка восстановления: ${e.message}`); throw e; }
+    // Программы могли запомнить служебные адреса FakeIP (198.18.x.x) — сбрасываем кэш DNS Windows
+    require('child_process').execFile('ipconfig.exe', ['/flushdns'], { windowsHide: true }, () => {});
     this.leakResults = [];
     if (this.afterRestore) {
       try { await this.afterRestore(); } catch (e) { this.log(`После отключения: ${e.message}`); }
@@ -335,4 +377,4 @@ function explainFatal(f) {
   return `Ядро не запустилось: ${f}`;
 }
 
-module.exports = { Tunnel };
+module.exports = { Tunnel, FAKEIP_DB };

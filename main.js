@@ -7,6 +7,7 @@ const { PROTOCOLS } = require('./src/core-config');
 const firewall = require('./src/firewall');
 const tz = require('./src/timezone');
 const privacy = require('./src/privacy');
+const protect = require('./src/protect');
 const { Updater } = require('./src/updater');
 const { HealthMonitor } = require('./src/health');
 const { AppGuard } = require('./src/appguard');
@@ -26,7 +27,7 @@ const emergencyScript = app.isPackaged
 
 const DEFAULTS = {
   host: '', port: 8080, protocol: 'http', username: '', passwordEnc: '',
-  allowLan: false, dnsServer: '1.1.1.1', autoConnect: false, autostart: false, mode: 'full', fakeIp: true, fastStack: true, hideLocation: true, cachedIp: '', guardedApps: [], excludedApps: [], syncTimezone: true,
+  allowLan: false, dnsServer: '1.1.1.1', autoConnect: false, autostart: false, mode: 'full', fakeIp: true, fastStack: true, hideLocation: true, askPlace: true, cachedIp: '', guardedApps: [], excludedApps: [], syncTimezone: true,
   winBox: null, miniBox: null, startMini: false, widgetTop: false, // размеры окна и виджета; виджет — то же окно, только маленькое
   bypass: {},
 };
@@ -172,12 +173,14 @@ function sendPlaces() { send('places', places()); }
 let ownAsk = null;
 let ownAt = 0;
 async function findOwnPlace(ms, open) {
-  if (ownAsk) return;
+  if (ownAsk || !loadSettings().askPlace) return;
   const ask = ownAsk = new AbortController();
   try {
     if (!open && await firewall.isActive().catch(() => true)) return;
     if (ask.signal.aborted) return;
-    ownPlace = await tz.detectOwnPlace(ask.signal, ms);
+    const place = await tz.detectOwnPlace(ask.signal, ms);
+    if (ask.signal.aborted) return; // пока ждали ответ, запрос места выключили
+    ownPlace = place;
     ownAt = Date.now();
     sendPlaces();
   } catch (e) { if (!ask.signal.aborted) tunnel.log(`Место на планете: ${e.message}`); } finally { if (ownAsk === ask) ownAsk = null; }
@@ -597,11 +600,15 @@ ipcMain.handle('save-prefs', async (_e, inc) => {
   if (typeof inc.autostart === 'boolean') s.autostart = inc.autostart;
   if (typeof inc.autoConnect === 'boolean') s.autoConnect = inc.autoConnect;
   const prev = { ...s };
-  for (const k of ['allowLan', 'syncTimezone', 'fakeIp', 'fastStack', 'hideLocation', 'startMini', 'widgetTop']) if (typeof inc[k] === 'boolean') s[k] = inc[k];
+  for (const k of ['allowLan', 'syncTimezone', 'fakeIp', 'fastStack', 'hideLocation', 'askPlace', 'startMini', 'widgetTop']) if (typeof inc[k] === 'boolean') s[k] = inc[k];
   if (/^\d{1,3}(\.\d{1,3}){3}$/.test(inc.dnsServer || '')) s.dnsServer = inc.dnsServer;
   saveSettings(s);
   if (s.hideLocation !== prev.hideLocation || s.syncTimezone !== prev.syncTimezone) applyPrivacyNow(s, prev.hideLocation);
   if (s.widgetTop !== prev.widgetTop) afterResize();
+  if (s.askPlace !== prev.askPlace) {
+    if (!s.askPlace) { ownAsk?.abort(); ownAsk = null; ownPlace = null; ownAt = 0; sendPlaces(); }
+    else if (tunnel.state === 'off') findOwnPlace();
+  }
   setAutostart(s.autostart);
   if (was !== s.mode) {
     tunnel.log(s.mode === 'bypass' ? 'Режим: только обход (без прокси)' : 'Режим: прокси + обход');
@@ -811,6 +818,8 @@ app.whenReady().then(async () => {
     dialog.showErrorBox('S Tunnel', 'Нужны права администратора (TUN-адаптер и брандмауэр). Запустите приложение от имени администратора.');
   }
   const s = loadSettings();
+  // папка, из которой фоновая защита работает от имени системы: закрываем её до первого обращения
+  await protect.lockState(path.dirname(FAKEIP_DB)).catch((e) => tunnel.log(`Папка состояния: ${e.message}`));
   guard.start().catch((e) => tunnel.log(`Фоновая защита приложений: ${e.message}`));
   health.start();
   bypass.start();

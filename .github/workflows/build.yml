@@ -6,7 +6,7 @@ name: Build & release
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'release/**', 'check/**'] # check/** — только проверка, без выпуска
   workflow_dispatch:
 
 permissions:
@@ -14,14 +14,16 @@ permissions:
 
 env:
   SING_BOX_VERSION: '1.13.19'
+  # sha256 архива sing-box-…-windows-amd64.zip; при смене версии меняется и он
+  SING_BOX_SHA256: 'e011a4def2f5e2b143ed54adb2b1a20a6be407806ab4442f3667f1dd817a2c8d'
 
 jobs:
   build:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
 
@@ -31,18 +33,22 @@ jobs:
           $v = $env:SING_BOX_VERSION
           $name = "sing-box-$v-windows-amd64"
           Invoke-WebRequest "https://github.com/SagerNet/sing-box/releases/download/v$v/$name.zip" -OutFile sb.zip
+          if ((Get-FileHash sb.zip -Algorithm SHA256).Hash -ne $env:SING_BOX_SHA256) { throw 'sing-box: контрольная сумма не совпала' }
           Expand-Archive sb.zip -DestinationPath sb -Force
           New-Item -ItemType Directory -Force bin | Out-Null
           Copy-Item "sb/$name/*" bin/ -Recurse -Force
           ./bin/sing-box.exe version
 
       - name: Leak-check scenarios
+        timeout-minutes: 8
         run: |
           node test/checks.test.js
           if ($LASTEXITCODE -ne 0) { exit 1 }
           node test/tunnel.test.js
           if ($LASTEXITCODE -ne 0) { exit 1 }
           node test/window.test.js
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          node test/protect.test.js
 
       - name: Validate generated configs with real sing-box
         shell: pwsh
@@ -61,18 +67,47 @@ jobs:
           ./bin/sing-box.exe check -c sb-test-api.json
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
-      - run: npm install --no-audit --no-fund
+      # Сборка не должна зависеть от того, доступен ли сейчас GitHub API
+      - name: Bypass tools on real Windows
+        continue-on-error: true
+        timeout-minutes: 6
+        run: node test/windows-tools.js
+
+      - run: npm ci --no-audit --no-fund
 
       - name: Build installer
         run: npx electron-builder --win nsis --x64 --publish never
 
-      - uses: actions/upload-artifact@v4
+      # Запустить собранное и посмотреть, что приложение живо и закрыло свою папку
+      - name: Built app starts
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          node test/make-smoke.js
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $env:ELECTRON_ENABLE_LOGGING = '1'
+          $run = Start-Process "$pwd\dist\smoke\S Tunnel.exe" -PassThru -RedirectStandardOutput out.txt -RedirectStandardError err.txt
+          Start-Sleep 25
+          "код выхода: $($run.ExitCode)"; Get-Content out.txt, err.txt -Tail 40
+          $p = @(Get-Process 'S Tunnel' -ErrorAction SilentlyContinue)
+          "процессов: $($p.Count), окно: $(($p | Where-Object MainWindowTitle).MainWindowTitle)"
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $i = New-Object Drawing.Bitmap $b.Width, $b.Height
+          [Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size); $i.Save("$pwd\screen.png")
+          node -e "require('./src/protect').check(process.env.ProgramData+'\\STunnel').then(r=>{console.log('папка состояния:',r);process.exit(r==='ok'?0:1)})"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if ($p.Count -lt 2) { throw 'приложение не работает' }
+          $p | Stop-Process -Force
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
         with:
           name: S-Tunnel-Setup
           path: |
             dist/*.exe
             dist/latest.yml
             dist/beta.yml
+            screen.png
 
       - name: Is this a new version?
         id: ver
@@ -90,8 +125,8 @@ jobs:
           exit 0
 
       - name: Publish release
-        if: steps.ver.outputs.new == 'true'
-        uses: softprops/action-gh-release@v2
+        if: steps.ver.outputs.new == 'true' && !startsWith(github.ref_name, 'check/')
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: v${{ steps.ver.outputs.version }}
           name: S Tunnel ${{ steps.ver.outputs.version }}

@@ -1,18 +1,18 @@
 {
   "name": "s-tunnel",
   "productName": "S Tunnel",
-  "version": "0.20.0-beta.2",
+  "version": "0.20.0-beta.3",
   "description": "Весь трафик Windows через личный HTTP/HTTPS-прокси без утечек реального IP",
   "main": "main.js",
   "private": true,
   "scripts": {
     "start": "electron .",
-    "test": "node test/config.test.js && node test/checks.test.js && node test/tunnel.test.js && node test/window.test.js",
+    "test": "node test/config.test.js && node test/checks.test.js && node test/tunnel.test.js && node test/window.test.js && node test/protect.test.js",
     "dist": "electron-builder --win nsis --x64 --publish never"
   },
   "devDependencies": {
-    "electron": "^37.2.0",
-    "electron-builder": "^26.0.12"
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
   },
   "build": {
     "appId": "com.stinovuse.stunnel",
@@ -56,6 +56,9 @@
     ]
   },
   "dependencies": {
-    "electron-updater": "^6.6.2"
+    "electron-updater": "6.8.11"
+  },
+  "overrides": {
+    "semver": "7.8.6"
   }
 }

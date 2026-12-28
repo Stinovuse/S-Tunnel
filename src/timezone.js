@@ -43,7 +43,8 @@ function at(lat, lon) {
 
 /**
  * Ваше место по IP — для точки «Вы». Спрашивается, только пока сеть открыта напрямую, как это делает любая
- * открытая страница. Сервисы нарочно не те, что определяют место прокси: ни один из них не видит оба адреса.
+ * открытая страница. Сервисы нарочно не те, с которыми S Tunnel работает через прокси, и не за Cloudflare
+ * (через него идут проверки и DNS туннеля): ни один из них не должен видеть оба адреса.
  * Ответ живёт только в памяти, на диск не пишется.
  *
  * Базы ошибаются по-разному, а не зная города, отдают центр страны (для России это Москва). Поэтому
@@ -52,8 +53,6 @@ function at(lat, lon) {
 const OWN_SOURCES = [
   { weight: 3, url: 'https://ipinfo.io/json', read: (j) => ({ city: j.city, ...at(...String(j.loc || '').split(',')) }) },
   { weight: 2, url: 'https://api.sypexgeo.net/json/', read: (j) => ({ city: j.city && j.city.name_ru, ...at(j.city && j.city.lat, j.city && j.city.lon) }) },
-  { weight: 2, url: 'https://free.freeipapi.com/api/json', read: (j) => ({ city: j.cityName, ...at(j.latitude, j.longitude) }) },
-  { weight: 1, url: 'https://get.geojs.io/v1/ip/geo.json', read: (j) => (Number(j.accuracy) > 200 ? {} : { city: j.city, ...at(j.latitude, j.longitude) }) },
 ];
 const KM = (a, b) => { const r = Math.PI / 180, h = Math.sin((b.lat - a.lat) * r / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin((b.lon - a.lon) * r / 2) ** 2; return 12742 * Math.asin(Math.sqrt(h)); };
 /** Из ответов разных баз — место, на котором сошлось больше всего. votes: [{city, lat, lon, weight}] */

@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld('stunnel', {
   onHealth: (cb) => ipcRenderer.on('health', (_e, d) => cb(d)),
   onLog: (cb) => ipcRenderer.on('log', (_e, d) => cb(d)),
   onToast: (cb) => ipcRenderer.on('toast', (_e, d) => cb(d)),
+  savePrefs: (o) => ipcRenderer.invoke('save-prefs', o),
   bypassStatus: () => ipcRenderer.invoke('bypass-status'),
   bypassSet: (o) => ipcRenderer.invoke('bypass-set', o),
   bypassStrategy: (n) => ipcRenderer.invoke('bypass-strategy', n),

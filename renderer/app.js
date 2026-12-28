@@ -3,6 +3,8 @@ const $ = (id) => document.getElementById(id);
 const api = window.stunnel;
 
 let current = 'off';
+let mode = 'full';      // 'full' — прокси + обход, 'bypass' — только обход
+let settings = {};
 let health = null;
 let lastStatus = { state: 'off', leakResults: [] };
 
@@ -15,6 +17,7 @@ function plural(n, a, b, c) { const m = n % 10, h = n % 100; return m === 1 && h
 
 // ---------- вкладки ----------
 function showTab(name) {
+  if (mode === 'bypass' && (name === 'apps' || name === 'check')) name = 'home';
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.id === `tab-${name}`));
   document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
   $('tab-' + name).parentElement.scrollTop = 0;
@@ -34,6 +37,9 @@ function protoHint() { $('protoHint').textContent = HINTS[$('protocol').value] |
 $('protocol').onchange = protoHint;
 
 function fillSettings(s) {
+  settings = s;
+  $('autostart').checked = !!s.autostart;
+  setMode(s.mode || 'full');
   $('host').value = s.host || '';
   $('port').value = s.port || '';
   $('username').value = s.username || '';
@@ -53,7 +59,7 @@ async function save({ quiet = false } = {}) {
     const s = await api.save({
       host: $('host').value, port: $('port').value, username: $('username').value,
       password: $('password').value, protocol: $('protocol').value, allowLan: $('allowLan').checked,
-      autoConnect: $('autoConnect').checked, syncTimezone: $('syncTimezone').checked, dnsServer: $('dnsServer').value.trim(),
+      syncTimezone: $('syncTimezone').checked, dnsServer: $('dnsServer').value.trim(),
     });
     fillSettings(s);
     if (!quiet) toast(current === 'on' ? 'Сохранено. Переподключитесь, чтобы применить.' : 'Сохранено');
@@ -62,12 +68,56 @@ async function save({ quiet = false } = {}) {
 }
 $('save').onclick = () => save();
 // переключатели сохраняются сразу
-['syncTimezone', 'autoConnect', 'allowLan'].forEach((id) => { $(id).onchange = () => { if ($('host').value) save(); }; });
+['syncTimezone', 'allowLan'].forEach((id) => { $(id).onchange = () => { if ($('host').value) save(); }; });
+
+// ---------- режим работы и запуск с Windows ----------
+function setMode(m) {
+  mode = m;
+  document.body.classList.toggle('mode-bypass', m === 'bypass');
+  $('modeFull').classList.toggle('active', m === 'full');
+  $('modeBypass').classList.toggle('active', m === 'bypass');
+  $('modeFull').setAttribute('aria-checked', m === 'full');
+  $('modeBypass').setAttribute('aria-checked', m === 'bypass');
+  const guarded = (settings.guardedApps || []).length;
+  $('modeHint').textContent = m === 'bypass'
+    ? 'Без прокси: работают только zapret (Discord, YouTube) и TG WS Proxy (Telegram). Сайты видят ваш настоящий IP.'
+      + (guarded ? ` Приложения из «Только через S Tunnel» (${guarded}) в этом режиме остаются без интернета.` : '')
+    : 'Весь интернет идёт через прокси, без утечек IP. Zapret и Telegram настраиваются в плитке «Обход».';
+  const a = $('autostart').checked, c = $('autoConnect').checked;
+  $('autostartHint').textContent = !a ? ''
+    : m === 'bypass' ? 'При входе в Windows S Tunnel запустится в трее и включит обход, если он был включён.'
+    : c ? 'При входе в Windows S Tunnel запустится в трее и подключит прокси.'
+    : 'При входе в Windows S Tunnel запустится в трее без прокси. Обход (zapret, Telegram) включится, если он был включён.';
+  if (!['home', 'settings'].includes(document.querySelector('.tabs button.active')?.dataset.tab) && m === 'bypass') showTab('home');
+  renderHome();
+}
+async function savePrefs(patch) {
+  try { fillSettings(await api.savePrefs(patch)); }
+  catch (e) { toast(cleanErr(e)); fillSettings(settings); }
+}
+document.querySelectorAll('.seg button').forEach((b) => {
+  b.onclick = async () => {
+    if (b.dataset.mode === mode) return;
+    if (b.dataset.mode === 'bypass' && current !== 'off') toast('Отключаю прокси…');
+    await savePrefs({ mode: b.dataset.mode });
+    toast(mode === 'bypass' ? 'Режим «Только обход»' : 'Режим «Прокси + обход»');
+  };
+});
+$('autostart').onchange = (e) => savePrefs({ autostart: e.target.checked });
+$('autoConnect').onchange = (e) => savePrefs({ autoConnect: e.target.checked });
 
 // ---------- главная: кнопка и статус ----------
 $('toggle').onclick = async () => {
   const btn = $('toggle');
   if (btn.disabled) return;
+  if (mode === 'bypass') {
+    if (!byp) return;
+    btn.disabled = true;
+    try { renderBypass(await api.bypassSet({ enabled: !byp.cfg.enabled })); }
+    catch (e) { toast(cleanErr(e)); }
+    finally { btn.disabled = false; }
+    return;
+  }
   if (current === 'off') {
     if (!$('host').value.trim()) { showTab('settings'); $('host').focus(); toast('Укажите адрес и порт прокси'); return; }
     btn.disabled = true;
@@ -81,6 +131,7 @@ $('toggle').onclick = async () => {
 
 async function refreshSub() {
   const sub = $('stateSub');
+  if (mode === 'bypass') return;
   if (current === 'off') { sub.textContent = 'Нажмите, чтобы подключиться'; return; }
   if (current === 'connecting') { sub.textContent = 'Включаю защиту и туннель…'; return; }
   if (current !== 'on') { sub.textContent = 'Интернет заблокирован — утечки нет'; return; }
@@ -89,7 +140,33 @@ async function refreshSub() {
   sub.textContent = info.ip ? `IP ${info.ip}${info.place ? ' · ' + info.place : ''}` : 'Определяю IP прокси…';
 }
 
+// Главная в режиме «Только обход»: большая кнопка включает zapret и Telegram
+function renderBypassHome() {
+  const p = $('toggle');
+  const st = byp;
+  ['banner', 'healthBanner'].forEach((id) => $(id).classList.add('hidden'));
+  if (!st) { p.className = 'power off'; $('stateText').textContent = 'Обход'; $('stateSub').textContent = ''; return; }
+  const c = st.cfg || {};
+  const okZ = !c.zapret || st.zapret, okT = !c.tg || st.tg;
+  let cls = 'off', title = 'Обход выключен', sub = 'Нажмите, чтобы включить Discord, YouTube и Telegram';
+  if (st.busy) { cls = 'busy'; title = st.busy; sub = 'Подождите…'; }
+  else if (c.enabled && okZ && okT) { cls = 'on'; title = 'Обход работает'; sub = [c.zapret && 'Discord, YouTube', c.tg && 'Telegram'].filter(Boolean).join(' · ') || 'Ничего не выбрано'; }
+  else if (c.enabled) { cls = 'warn'; title = 'Работает частично'; sub = st.error || 'Откройте плитку, чтобы выбрать другую стратегию'; }
+  p.className = `power ${cls}`;
+  p.disabled = !!st.busy;
+  $('stateText').textContent = title;
+  $('stateSub').textContent = sub;
+  const tile = (dot, val, want, run, onText) => {
+    $(dot).className = 'dot' + (run ? ' on' : (c.enabled && want ? ' warn' : ''));
+    $(val).className = 'tvalue' + (run ? ' ok' : (c.enabled && want ? ' warn' : ''));
+    $(val).textContent = !want ? 'Не выбран' : run ? onText : (c.enabled ? 'Не запущен' : 'Выкл');
+  };
+  tile('tzDot', 'tzValue', c.zapret, st.zapret, 'Работает');
+  tile('ttDot', 'ttValue', c.tg, st.tg, '127.0.0.1:1443');
+}
+
 function renderHome() {
+  if (mode === 'bypass') return renderBypassHome();
   const p = $('toggle');
   const h = health;
   let cls = 'off', title = 'Отключено';
@@ -401,7 +478,7 @@ function renderBypass(st) {
   const okZ = !wantZ || st.zapret || st.paused, okT = !wantT || st.tg;
   // плитка
   const dot = $('bypDot'), val = $('bypValue');
-  dot.className = 'dot';
+  dot.className = 'dot proxyonly';
   val.className = 'tvalue';
   if (st.busy) { dot.classList.add('busy'); val.textContent = 'Работаю…'; }
   else if (!c.enabled) { val.textContent = 'Выкл'; }
@@ -409,6 +486,12 @@ function renderBypass(st) {
     dot.classList.add('on'); val.classList.add('ok');
     val.textContent = st.paused && !wantT ? 'Пауза' : (st.paused ? 'Вкл · TG' : 'Вкл');
   } else { dot.classList.add('warn'); val.classList.add('warn'); val.textContent = 'Частично'; }
+
+  if (mode === 'bypass') {
+    val.className = 'tvalue';
+    val.textContent = (c.strategy || '—').replace(/\.bat$/i, '').replace(/^general\s*/i, '').replace(/^\((.*)\)$/, '$1') || 'general';
+    renderBypassHome();
+  }
 
   // панель
   if (document.activeElement !== $('bpEnabled')) $('bpEnabled').checked = !!c.enabled;
@@ -458,6 +541,8 @@ async function openBypass() {
 }
 const closeBypass = () => $('bypass').classList.add('hidden');
 $('tileByp').onclick = openBypass;
+$('tileZ').onclick = openBypass;
+$('tileT').onclick = openBypass;
 $('bpClose').onclick = closeBypass;
 $('bypass').onclick = (e) => { if (e.target === $('bypass')) closeBypass(); };
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeBypass(); });

@@ -25,7 +25,7 @@ const emergencyScript = app.isPackaged
 
 const DEFAULTS = {
   host: '', port: 8080, protocol: 'http', username: '', passwordEnc: '',
-  allowLan: false, dnsServer: '1.1.1.1', autoConnect: false, cachedIp: '', guardedApps: [], excludedApps: [], syncTimezone: true,
+  allowLan: false, dnsServer: '1.1.1.1', autoConnect: false, autostart: false, mode: 'full', cachedIp: '', guardedApps: [], excludedApps: [], syncTimezone: true,
   bypass: {},
 };
 const BYPASS_DEFAULTS = { enabled: false, zapret: true, tg: true, strategy: 'general.bat', pauseWithTunnel: true, autoUpdate: true,
@@ -33,8 +33,14 @@ const BYPASS_DEFAULTS = { enabled: false, zapret: true, tg: true, strategy: 'gen
 
 function loadSettings() {
   let s;
-  try { s = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(settingsPath, 'utf8')) }; }
-  catch { return { ...DEFAULTS, bypass: { ...BYPASS_DEFAULTS } }; }
+  try {
+    const raw = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+    s = { ...DEFAULTS, ...raw };
+    // до 0.17 был один флажок «Запуск с Windows и автоподключение»
+    if (!('autostart' in raw)) s.autostart = !!raw.autoConnect;
+  } catch { return { ...DEFAULTS, bypass: { ...BYPASS_DEFAULTS } }; }
+  // mode: 'full' — прокси + обход; 'bypass' — только обход (zapret и Telegram), без прокси
+  if (!['full', 'bypass'].includes(s.mode)) s.mode = 'full';
   // миграция со старой версии, где был флажок tls
   if ('tls' in s) { if (!PROTOCOLS.includes(s.protocol) || s.protocol === 'http') s.protocol = s.tls ? 'https' : 'http'; delete s.tls; }
   if (!PROTOCOLS.includes(s.protocol)) s.protocol = 'http';
@@ -80,7 +86,7 @@ const updater = new Updater({
   send: (ch, d) => { send(ch, d); if (d.state === 'ready') updateTray(); },
   log: (l) => tunnel.log(l),
   // автоподключение при запуске (или переподключение после обновления) — проверим уже через туннель
-  willAutoConnect: () => { const s = loadSettings(); return !!s.host && (s.autoConnect || afterUpdateReconnect); },
+  willAutoConnect: () => { const s = loadSettings(); return s.mode !== 'bypass' && !!s.host && (s.autoConnect || afterUpdateReconnect); },
   onAvailable: (version) => {
     updateTray();
     if (!Notification.isSupported()) return;
@@ -224,7 +230,7 @@ const bypass = new Bypass({
   tunnelState: () => tunnel.state,
   hasExclusions: () => loadSettings().excludedApps.length > 0,
 });
-bypass.on('status', (st) => send('bypass', st));
+bypass.on('status', (st) => { send('bypass', st); if (loadSettings().mode === 'bypass') updateTray(); });
 // туннель включился/выключился — ставим zapret на паузу или возвращаем
 let bypassLastTunnel = 'off';
 tunnel.on('state', (st) => {
@@ -301,6 +307,7 @@ function trayIcon(state) {
 
 function updateTray(state = tunnel.state) {
   if (!tray) return;
+  if (loadSettings().mode === 'bypass') return updateTrayBypass();
   tray.setImage(trayIcon(state));
   const label = state === 'on' && !health.snapshot().ok ? 'Проблема с защитой — см. окно' : (STATE_TEXT[state] || state);
   tray.setToolTip(`S Tunnel — ${label}`);
@@ -317,6 +324,37 @@ function updateTray(state = tunnel.state) {
       ? [{ label: `Установить обновление ${updater.status.available}`, click: showWindow }] : []),
     { label: 'Выход', click: () => { quitting = true; app.quit(); } },
   ]));
+}
+
+// Трей в режиме «Только обход»
+function updateTrayBypass() {
+  const st = bypass.snapshot();
+  const on = !!st.cfg.enabled;
+  const okAll = (!st.cfg.zapret || st.zapret) && (!st.cfg.tg || st.tg);
+  const label = st.busy ? 'Запуск…' : (!on ? 'Обход выключен' : (okAll ? 'Обход работает' : 'Обход работает частично'));
+  tray.setImage(nativeImage.createFromPath(path.join(__dirname, 'assets', !on ? 'tray-off.png' : (okAll && !st.busy ? 'tray-on.png' : 'tray-warn.png'))));
+  tray.setToolTip(`S Tunnel — ${label}`);
+  const key = `${label}|${on}|${updater.status.state}`;
+  if (updateTrayBypass.key === key) return;
+  updateTrayBypass.key = key;
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: `Статус: ${label}`, enabled: false },
+    { type: 'separator' },
+    { label: 'Открыть', click: showWindow },
+    { label: on ? 'Выключить обход' : 'Включить обход', enabled: !st.busy, click: () => setBypassEnabled(!on).catch((e) => send('toast', e.message)) },
+    { type: 'separator' },
+    ...(updater.status.state === 'available'
+      ? [{ label: `Доступно обновление ${updater.status.available}`, click: () => { showWindow(); send('show-tab', 'settings'); } }] : []),
+    ...(updater.status.state === 'ready'
+      ? [{ label: `Установить обновление ${updater.status.available}`, click: showWindow }] : []),
+    { label: 'Выход', click: () => { quitting = true; app.quit(); } },
+  ]));
+}
+async function setBypassEnabled(on) {
+  const s = loadSettings();
+  s.bypass.enabled = on;
+  saveSettings(s);
+  await bypass.apply();
 }
 
 function showWindow() {
@@ -340,6 +378,7 @@ function createWindow() {
 async function doConnect() {
   tzInfo = null;
   const s = loadSettings();
+  if (s.mode === 'bypass') throw new Error('Режим «Только обход»: прокси выключен. Переключите режим в Настройках.');
   if (!s.host || !s.port) { showWindow(); send('toast', 'Укажите адрес и порт прокси'); return; }
   await tunnel.connect({ ...s, password: decryptPassword(s) });
 }
@@ -378,7 +417,7 @@ ipcMain.handle('save-settings', (_e, inc) => {
   if (s.host !== inc.host.trim()) s.cachedIp = '';
   Object.assign(s, {
     host: inc.host.trim(), port, protocol: PROTOCOLS.includes(inc.protocol) ? inc.protocol : 'http', username: (inc.username || '').trim(),
-    allowLan: !!inc.allowLan, autoConnect: !!inc.autoConnect, syncTimezone: inc.syncTimezone !== false,
+    allowLan: !!inc.allowLan, syncTimezone: inc.syncTimezone !== false,
     dnsServer: /^[0-9.]+$/.test(inc.dnsServer || '') ? inc.dnsServer : '1.1.1.1',
   });
   if (typeof inc.password === 'string' && inc.password !== '') {
@@ -387,11 +426,29 @@ ipcMain.handle('save-settings', (_e, inc) => {
   }
   if (inc.clearPassword) s.passwordEnc = '';
   saveSettings(s);
-  setAutostart(s.autoConnect);
   // переключили «часовой пояс прокси» при включённом туннеле — применяем сразу
   if (tunnel.state === 'on') {
     if (s.syncTimezone && !tzInfo?.win) applyProxyTimezone().catch((e) => tunnel.log(`Часовой пояс: ${e.message}`));
     if (!s.syncTimezone && tzInfo) tz.restore().then(() => { tzInfo = null; tunnel.log('Часовой пояс Windows возвращён'); }).catch(() => {});
+  }
+  return publicSettings(s);
+});
+
+// Режим работы и запуск: не требуют настроенного прокси (в режиме «Только обход» его может не быть)
+ipcMain.handle('save-prefs', async (_e, inc) => {
+  const s = loadSettings();
+  const was = s.mode;
+  if (['full', 'bypass'].includes(inc.mode)) s.mode = inc.mode;
+  if (typeof inc.autostart === 'boolean') s.autostart = inc.autostart;
+  if (typeof inc.autoConnect === 'boolean') s.autoConnect = inc.autoConnect;
+  saveSettings(s);
+  setAutostart(s.autostart);
+  if (was !== s.mode) {
+    tunnel.log(s.mode === 'bypass' ? 'Режим: только обход (без прокси)' : 'Режим: прокси + обход');
+    if (s.mode === 'bypass' && tunnel.state !== 'off') await doDisconnect();
+    // в «Только обход» пауза zapret из-за туннеля не нужна — пересматриваем
+    if (s.bypass.enabled) bypass.apply().catch(() => {});
+    updateTray();
   }
   return publicSettings(s);
 });
@@ -580,7 +637,7 @@ app.whenReady().then(async () => {
   const afterUpdate = updater.consumeReconnectFlag();
   afterUpdateReconnect = afterUpdate;
   if (afterUpdate) tunnel.log(`Обновлено до версии ${app.getVersion()}. Переподключаюсь…`);
-  if ((s.autoConnect || afterUpdate) && s.host) doConnect();
+  if (s.mode !== 'bypass' && (s.autoConnect || afterUpdate) && s.host) doConnect().catch(() => {});
   else tz.restore().catch(() => {}); // остался пояс прокси после сбоя — возвращаем ваш
   updater.start();
 });

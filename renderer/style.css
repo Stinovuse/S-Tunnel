@@ -35,7 +35,7 @@ main { flex:1; overflow:auto; padding:16px 16px 8px; }
 .sub { color:var(--muted); margin-top:2px; text-align:center; user-select:text; }
 
 .tiles { display:flex; gap:10px; margin-bottom:12px; }
-.tile { flex:1; background:var(--card); border:1px solid var(--line); border-radius:12px; padding:10px 12px; text-align:left; display:flex; flex-direction:column; cursor:pointer; color:var(--text); }
+.tile { flex:1; min-width:0; background:var(--card); border:1px solid var(--line); border-radius:12px; padding:10px 12px; text-align:left; display:flex; flex-direction:column; cursor:pointer; color:var(--text); }
 .tile:hover { border-color:#36405a; }
 .tlabel { color:var(--muted); font-size:12px; }
 .tvalue { font-size:15px; font-weight:600; margin-top:2px; }
@@ -131,3 +131,11 @@ label.pickrow > div { display:flex; flex-direction:column; min-width:0; }
 .bpbusy { font-size:12px; color:var(--accent); }
 .bperr { font-size:12px; color:var(--warn); line-height:1.4; }
 .bperr button { display:block; margin-top:6px; }
+
+/* режимы: «Прокси + обход» / «Только обход» */
+body:not(.mode-bypass) .bponly { display:none !important; }
+body.mode-bypass .proxyonly { display:none !important; }
+.seg { display:flex; gap:4px; padding:4px; background:#12151c; border:1px solid var(--line); border-radius:10px; margin:6px 0 8px; }
+.seg button { flex:1; background:transparent; border:0; border-radius:7px; padding:8px 6px; color:var(--muted, #8b93a7); font-size:13px; cursor:pointer; }
+.seg button.active { background:var(--accent); color:#fff; font-weight:600; }
+#tileByp .tvalue { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }

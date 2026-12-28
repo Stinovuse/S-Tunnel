@@ -22,16 +22,24 @@
       <div id="healthBanner" class="banner hidden"></div>
 
       <div class="tiles">
-        <button id="tileProt" class="tile">
+        <button id="tileZ" class="tile bponly" title="Discord и YouTube (zapret)">
+          <span class="tlabel">Discord, YouTube <i id="tzDot" class="dot"></i></span>
+          <span id="tzValue" class="tvalue">—</span>
+        </button>
+        <button id="tileT" class="tile bponly" title="Telegram (TG WS Proxy)">
+          <span class="tlabel">Telegram <i id="ttDot" class="dot"></i></span>
+          <span id="ttValue" class="tvalue">—</span>
+        </button>
+        <button id="tileProt" class="tile proxyonly">
           <span class="tlabel">Защита</span>
           <span id="protValue" class="tvalue">—</span>
         </button>
-        <button id="tileProto" class="tile">
+        <button id="tileProto" class="tile proxyonly">
           <span class="tlabel">Протокол</span>
           <span id="protoValue" class="tvalue">—</span>
         </button>
         <button id="tileByp" class="tile" title="Discord, YouTube и Telegram без прокси (zapret + TG WS Proxy)">
-          <span class="tlabel">Обход <i id="bypDot" class="dot"></i></span>
+          <span class="tlabel"><span class="proxyonly">Обход</span><span class="bponly">Стратегия</span> <i id="bypDot" class="dot proxyonly"></i></span>
           <span id="bypValue" class="tvalue">Выкл</span>
         </button>
       </div>
@@ -84,6 +92,18 @@
     <!-- НАСТРОЙКИ -->
     <section id="tab-settings" class="tab">
       <div class="card">
+        <h2>Режим работы</h2>
+        <div class="seg" role="radiogroup">
+          <button id="modeFull" data-mode="full" role="radio">Прокси + обход</button>
+          <button id="modeBypass" data-mode="bypass" role="radio">Только обход</button>
+        </div>
+        <div id="modeHint" class="note"></div>
+        <label class="switch"><input id="autostart" type="checkbox"><span>Запуск вместе с Windows</span></label>
+        <label class="switch proxyonly"><input id="autoConnect" type="checkbox"><span>Сразу подключать прокси</span></label>
+        <div id="autostartHint" class="note"></div>
+      </div>
+
+      <div class="card proxyonly">
         <h2>Прокси</h2>
         <label>Протокол
           <select id="protocol">
@@ -104,10 +124,9 @@
         <button id="save" class="primary wide">Сохранить</button>
       </div>
 
-      <div class="card">
+      <div class="card proxyonly">
         <h2>Параметры</h2>
         <label class="switch"><input id="syncTimezone" type="checkbox"><span>Часовой пояс как у прокси</span></label>
-        <label class="switch"><input id="autoConnect" type="checkbox"><span>Запуск с Windows и автоподключение</span></label>
         <label class="switch"><input id="allowLan" type="checkbox"><span>Локальная сеть мимо прокси (принтеры, NAS)</span></label>
         <details>
           <summary>DNS-сервер</summary>
@@ -133,8 +152,8 @@
 
   <nav class="tabs">
     <button data-tab="home" class="active"><svg viewBox="0 0 24 24"><path d="M12 3v8" /><path d="M6.4 6.6a8 8 0 1 0 11.2 0" /></svg>Главная</button>
-    <button data-tab="apps"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5" /><rect x="13" y="4" width="7" height="7" rx="1.5" /><rect x="4" y="13" width="7" height="7" rx="1.5" /><rect x="13" y="13" width="7" height="7" rx="1.5" /></svg>Приложения</button>
-    <button data-tab="check"><svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z" /><path d="M8.5 12l2.5 2.5 4.5-5" /></svg>Проверка<i id="checkBadge" class="badge hidden"></i></button>
+    <button data-tab="apps" class="proxyonly"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5" /><rect x="13" y="4" width="7" height="7" rx="1.5" /><rect x="4" y="13" width="7" height="7" rx="1.5" /><rect x="13" y="13" width="7" height="7" rx="1.5" /></svg>Приложения</button>
+    <button data-tab="check" class="proxyonly"><svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z" /><path d="M8.5 12l2.5 2.5 4.5-5" /></svg>Проверка<i id="checkBadge" class="badge hidden"></i></button>
     <button data-tab="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1" /></svg>Настройки</button>
   </nav>
 
@@ -180,7 +199,7 @@
         <div class="bpinfo bpline">В Telegram: Настройки → Продвинутые → Тип соединения → Прокси MTProto, 127.0.0.1, порт 1443, секрет — из окна TG WS Proxy.</div>
       </div>
 
-      <label class="switch"><span>Пауза zapret, пока включён туннель</span><input id="bpPause" type="checkbox"></label>
+      <label class="switch proxyonly"><span>Пауза zapret, пока включён туннель</span><input id="bpPause" type="checkbox"></label>
       <label class="switch"><span>Обновлять автоматически</span><input id="bpAuto" type="checkbox"></label>
       <div id="bpLegacy" class="bperr hidden">Найден автозапуск старой программы ZapretTgManager — два zapret одновременно мешают друг другу. <button id="bpLegacyOff" class="small">Отключить его</button></div>
       <div class="row between pkfoot">

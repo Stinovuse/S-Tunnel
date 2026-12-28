@@ -17,8 +17,7 @@ async function getText(url, ms = 8000) {
 
 /** Есть ли на компьютере глобальный IPv6 (не link-local и не ULA туннеля). Нет — и проверять нечего. */
 function hasGlobalIPv6() {
-  return Object.values(os.networkInterfaces()).flat().some((a) => a && a.family === 'IPv6' && !a.internal &&
-    /^[23]/.test(a.address)); // 2000::/3 — глобальные адреса
+  return ownIPv6().length > 0; // 2000::/3 — глобальные адреса
 }
 
 const IPV4_RE = /^\d{1,3}(\.\d{1,3}){3}$/;
@@ -48,6 +47,31 @@ async function publicIPv4(ms = 6000) {
   } catch (e) {
     throw new Error((e.errors && e.errors[0] && e.errors[0].message) || e.message);
   }
+}
+
+/**
+ * Ваш настоящий IPv4 — до включения туннеля, только чтобы потом сравнить с ним. Сервисы нарочно не те,
+ * что отвечают через прокси: иначе один и тот же сервис видел бы оба адреса и мог бы их связать.
+ */
+async function ownIPv4(ms = 5000) {
+  const check = (p) => p.then((ip) => { if (!IPV4_RE.test(ip)) throw new Error('не IPv4'); return ip; });
+  return Promise.any(OWN_IP_URLS.map((u) => check(getText(u, ms))));
+}
+const OWN_IP_URLS = ['https://ipinfo.io/ip', 'https://checkip.amazonaws.com/'];
+
+/** Ваши IPv6 — без запросов в сеть: IPv6 не прячется за роутером, поэтому адреса есть на самом компьютере. */
+function ownIPv6() {
+  return Object.values(os.networkInterfaces()).flat()
+    .filter((a) => a && a.family === 'IPv6' && !a.internal && /^[23]/.test(a.address)).map((a) => a.address);
+}
+/** Один ли это участок сети (/64): Windows время от времени меняет вторую половину адреса. */
+function sameNet6(a, b) {
+  const full = (ip) => {
+    const [l, r] = ip.toLowerCase().split('::').map((x) => (x ? x.split(':') : []));
+    const all = r ? [...l, ...Array(Math.max(0, 8 - l.length - r.length)).fill('0'), ...r] : l;
+    return all.slice(0, 4).map((x) => parseInt(x, 16)).join(':');
+  };
+  return a.includes(':') && b.includes(':') && full(a) === full(b);
 }
 
 /**
@@ -186,7 +210,8 @@ async function runAll(real = {}, opts = {}) {
   const phys = physicalAddresses();
   // «Это ваш реальный IP?» — по адресам, измеренным до подключения, и по сохранённым
   // отпечаткам (хэшам) прошлых замеров, чтобы сравнение работало и после перезапуска.
-  const isReal = (ip) => !!ip && (ip === real.realIPv4 || ip === real.realIPv6 || (opts.isRealIp ? opts.isRealIp(ip) : false));
+  const isReal = (ip) => !!ip && (ip === real.realIPv4 || ip === real.realIPv6 || (opts.isRealIp ? opts.isRealIp(ip) : false) ||
+    (ip.includes(':') && module.exports.ownIPv6().some((own) => sameNet6(own, ip))));
   const realKnown = !!(real.realIPv4 || opts.realKnown);
   const withTimeout = (p, ms, msg) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(msg)), ms))]);
 
@@ -272,4 +297,4 @@ async function runAll(real = {}, opts = {}) {
   return results;
 }
 
-module.exports = { runAll, udpPublicIp, stunMappedIp, publicIPv4, publicIPv6, physicalAddresses, inCidr4, lanDnsServers };
+module.exports = { runAll, udpPublicIp, stunMappedIp, publicIPv4, publicIPv6, ownIPv4, ownIPv6, sameNet6, OWN_IP_URLS, physicalAddresses, inCidr4, lanDnsServers };

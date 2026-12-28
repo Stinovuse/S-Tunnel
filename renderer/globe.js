@@ -289,7 +289,7 @@ class Globe {
     node(this.view.ai, '#6f8dff');
     if (live) tag(qb, city, warn ? '#ffd9ae' : on ? '#8ff0a4' : '#ffffff', above(qb, 0.92));
     const hitNow = this.leak && now - this.leak.t > 280 && now - this.leak.t < 2700;
-    tag(qa, hitNow ? `${this.leak.app}: прямой выход закрыт` : (on && !warn) || lost ? 'Вы (скрыто)' : this.view.guess ? 'Вы (место уточняю)' : 'Вы', hitNow ? '#ffb3b3' : '#ffffff', !live || above(qa, 0.08));
+    tag(qa, hitNow ? `${this.leak.app}: прямой выход закрыт` : (on && !warn) || lost ? 'Вы (скрыто)' : this.view.guess ? this.view.guess : 'Вы', hitNow ? '#ffb3b3' : '#ffffff', !live || above(qa, 0.08));
     if (this.over || this.demo >= 0) this.hover(g, P, tag);
     else if (c.amb > 0.5) { // имя программы у сервера, к которому она только что подключилась
       const mine = this.links.filter((l) => l.app && now - l.t > 700 && now - l.t < 3400).sort((x, y) => y.t - x.t).slice(0, this.live ? 2 : 3);
@@ -342,13 +342,13 @@ class Globe {
     const l = this.links.find((x) => x.app && x.to === n), q = P(DOTS[n]);
     if (planet) { // режим осмотра: регион и его местное время
       g.fillStyle = 'rgba(255,255,255,.6)'; this.shape(g, P, CELLS[n]); g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 1.6; g.stroke();
-      const name = TITLE[n], time = timeAt(n), who = n === ai ? (st === 'on' ? 'Ваш настоящий IP' : this.view.guess ? 'Место уточняю' : 'Ваш IP') : st !== 'off' && n === bi ? 'Прокси' : l ? l.app : '';
+      const name = TITLE[n], time = timeAt(n), who = n === ai ? (st === 'on' ? 'Ваш настоящий IP' : this.view.guess ? 'Место примерное' : 'Ваш IP') : st !== 'off' && n === bi ? 'Прокси' : l ? l.app : '';
       g.font = "600 15px Inter, 'Segoe UI', sans-serif"; const w1 = g.measureText(name).width; g.font = "500 13px Inter, 'Segoe UI', sans-serif"; const line = who ? `${time}  ·  ${who}` : time, tw = Math.max(w1, g.measureText(line).width) + 24;
       const x = lim(q[0], (this.state.planet ? 0 : VL) + tw / 2 + 10, (this.state.planet ? W : VW) - tw / 2 - 10), y = q[1] > 128 ? q[1] - 46 : q[1] + 46;
       g.shadowColor = 'rgba(0,0,0,.45)'; g.shadowBlur = 14; g.shadowOffsetY = 8; g.fillStyle = 'rgba(12,19,44,.96)'; g.beginPath(); g.roundRect(x - tw / 2, y - 25, tw, 50, 9); g.fill(); g.shadowBlur = 0; g.shadowOffsetY = 0;
       g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = '#fff'; g.font = "600 15px Inter, 'Segoe UI', sans-serif"; g.fillText(name, x, y - 9); g.fillStyle = '#b9c5e2'; g.font = "500 13px Inter, 'Segoe UI', sans-serif"; g.fillText(line, x, y + 11); return;
     }
-    if (n === ai) return tag(q, this.view.guess ? 'Место по IP пока не известно' : `${TITLE[n]}, по вашему IP`, '#ffffff', true);
+    if (n === ai) return tag(q, this.view.guess ? 'Место по часовому поясу, не по IP' : `${TITLE[n]}, по вашему IP`, '#ffffff', true);
     if (st === 'on' && n === bi && this.state.ping) return tag(q, `Пинг ${this.state.ping} мс`, '#8ff0a4', true);
     if (l) { g.strokeStyle = '#fff'; g.lineWidth = 1.4; this.shape(g, P, CELLS[n]); g.stroke(); tag(q, `${l.app}, ${TITLE[n]}`, '#ffffff', true); }
   }

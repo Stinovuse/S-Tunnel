@@ -14,13 +14,17 @@ const { EventEmitter } = require('events');
 const { spawn, execFile } = require('child_process');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { runPsFree } = require('./firewall');
+const protect = require('./protect');
 
 const BASE = path.join(process.env.ProgramData || 'C:\\ProgramData', 'STunnel-Bypass'); // без пробелов и кириллицы — так нужно zapret
 const ZAPRET_DIR = path.join(BASE, 'zapret');
 const TG_DIR = path.join(BASE, 'tg-ws-proxy');
 const TG_EXE = path.join(TG_DIR, 'TgWsProxy.exe');
 const TMP = path.join(BASE, '_tmp');
+const RUN_DIR = path.join(BASE, '_run'); // сюда TG WS Proxy распаковывает свои библиотеки при запуске
+const USER_DIR = path.join(BASE, '_user'); // ваши списки zapret на время переустановки
 const ZAPRET_REPO = 'Flowseal/zapret-discord-youtube';
 const TG_REPO = 'Flowseal/tg-ws-proxy';
 const CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
@@ -55,6 +59,42 @@ async function zapretRunning() {
 async function processRunning(image) {
   const out = await exec('tasklist.exe', ['/FI', `IMAGENAME eq ${image}`, '/NH', '/FO', 'CSV']);
   return out.toLowerCase().includes(`"${image.toLowerCase()}"`);
+}
+
+/** Ваши списки и переключатели zapret. Из незакрытой папки берутся только они, и только если внутри обычный список. */
+function readUserFiles(dir) {
+  const res = [];
+  const take = (sub, nameRe, ok) => {
+    let names = [];
+    try { names = fs.readdirSync(path.join(dir, sub)).filter((n) => nameRe.test(n)); } catch { return; }
+    for (const n of names.slice(0, 50)) {
+      try {
+        const f = path.join(dir, sub, n), st = fs.lstatSync(f);
+        if (!st.isFile() || st.size > 2 * 1024 * 1024) continue;
+        const text = fs.readFileSync(f, 'utf8');
+        if (ok(text)) res.push({ sub, name: n, text });
+      } catch { /* не читается — значит, не переносим */ }
+    }
+  };
+  take('lists', /^[\w-]+-user\.txt$/i, (t) => t.split(/\r?\n/).every((l) => /^\uFEFF?(#.*|[\w.:/*^\-\u0400-\u04FF]*)\s*$/.test(l)));
+  take('lists', /^ipset-all\.txt$/i, (t) => ['', '203.0.113.113/32'].includes(t.trim()));
+  take('utils', /^(?!check_updates)[\w-]+\.enabled$/i, (t) => /^\w{0,20}\s*$/.test(t));
+  return res;
+}
+
+/** Файл из релиза GitHub: адрес — только github.com, контрольная сумма sha256 обязательна. */
+function assetSum(asset) {
+  if (!/^https:\/\/github\.com\//.test(asset.browser_download_url || '')) throw new Error(`Неожиданный адрес загрузки ${asset.name}`);
+  const m = /^sha256:([0-9a-f]{64})$/i.exec(asset.digest || '');
+  if (!m) throw new Error(`GitHub не сообщил контрольную сумму ${asset.name}, поэтому файл не установлен`);
+  return m[1].toLowerCase();
+}
+async function verifyFile(file, sum) {
+  const h = crypto.createHash('sha256');
+  for await (const part of fs.createReadStream(file)) h.update(part);
+  if (h.digest('hex') === sum) return;
+  fs.rmSync(file, { force: true });
+  throw new Error('Скачанный файл не совпал с контрольной суммой GitHub, поэтому он удалён и не установлен');
 }
 
 class Bypass extends EventEmitter {
@@ -121,7 +161,8 @@ class Bypass extends EventEmitter {
     return r.json();
   }
 
-  async download(url, dest, label) {
+  async download(asset, dest, label) {
+    const sum = assetSum(asset), url = asset.browser_download_url;
     const r = await fetch(url, { headers: { 'User-Agent': 'S-Tunnel' }, signal: AbortSignal.timeout(10 * 60 * 1000) });
     if (!r.ok) throw new Error(`Ошибка загрузки: HTTP ${r.status}`);
     const total = Number(r.headers.get('content-length')) || 0;
@@ -138,7 +179,32 @@ class Bypass extends EventEmitter {
         if (pct !== lastPct && pct % 5 === 0) { lastPct = pct; this.status.busy = `${label} ${pct}%`; this.emit('status', this.snapshot()); }
       }
     } finally { await new Promise((res) => out.end(res)); }
+    await verifyFile(dest, sum);
     await runPsFree(`Unblock-File -LiteralPath ${q(dest)} -ErrorAction SilentlyContinue; 'ok'`, 20000).catch(() => {});
+  }
+
+  /**
+   * Утилиты запускаются от администратора, поэтому их папка должна быть закрыта от других программ.
+   * Папку прежних версий S Tunnel (или созданную кем-то другим) убираем целиком: подложенный файл
+   * от настоящего не отличить. Утилиты потом скачиваются заново, ваши списки переносятся.
+   */
+  async secure(create = false) {
+    if (process.platform !== 'win32') return;
+    const st = await protect.check(BASE);
+    if (st === 'ok' || (st === 'none' && !create)) return;
+    let user = [];
+    if (st === 'open') {
+      this.log('Папка утилит обхода была открыта для записи другим программам. Удаляю её и скачиваю утилиты заново, ваши списки сохраняю');
+      user = readUserFiles(ZAPRET_DIR);
+      if (await zapretRunning()) await this.stopZapretNow();
+      if (await processRunning('TgWsProxy.exe')) await this.stopTgNow();
+    }
+    await protect.recreate(BASE);
+    for (const f of user) {
+      fs.mkdirSync(path.join(USER_DIR, f.sub), { recursive: true });
+      fs.writeFileSync(path.join(USER_DIR, f.sub, f.name), f.text);
+    }
+    if (st === 'open') this.setCfg({ zapretVersion: '', tgVersion: '' });
   }
 
   needsNetwork() {
@@ -150,6 +216,7 @@ class Bypass extends EventEmitter {
   // ---------- zapret ----------
   async installZapret(force = false) {
     this.needsNetwork();
+    await this.secure(true);
     const cfg = this.getCfg();
     const rel = await this.latest(ZAPRET_REPO);
     const remote = normVer(rel.tag_name);
@@ -160,7 +227,7 @@ class Bypass extends EventEmitter {
 
     fs.mkdirSync(TMP, { recursive: true });
     const zip = path.join(TMP, 'zapret.zip');
-    await this.download(asset.browser_download_url, zip, `Скачиваю zapret ${remote}…`);
+    await this.download(asset, zip, `Скачиваю zapret ${remote}…`);
     this.status.busy = 'Устанавливаю zapret…'; this.emit('status', this.snapshot());
 
     const wasRunning = await zapretRunning();
@@ -199,6 +266,7 @@ Remove-Item $old -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item (Join-Path $Z 'utils\\check_updates.enabled') -Force -ErrorAction SilentlyContinue
 Remove-Item $T -Recurse -Force -ErrorAction SilentlyContinue
 'ok'`, 300000);
+    if (fs.existsSync(USER_DIR)) { fs.cpSync(USER_DIR, ZAPRET_DIR, { recursive: true, force: true }); fs.rmSync(USER_DIR, { recursive: true, force: true }); }
     this.setCfg({ zapretVersion: remote });
     this.log(`zapret ${remote} установлен`);
     if (wasRunning) await this.startZapretNow();
@@ -207,6 +275,7 @@ Remove-Item $T -Recurse -Force -ErrorAction SilentlyContinue
 
   async startZapretNow() {
     if (await zapretRunning()) return;
+    await this.secure();
     const svc = await this.zapretService();
     if (svc) { await exec('sc.exe', ['start', 'zapret']); this.log('Служба zapret запущена'); return; }
     let strategy = this.getCfg().strategy;
@@ -265,6 +334,7 @@ for ($i = 0; $i -lt 40; $i++) { [StHide]::Hide('zapret:'); Start-Sleep -Millisec
   // ---------- TG WS Proxy ----------
   async installTg(force = false) {
     this.needsNetwork();
+    await this.secure(true);
     const cfg = this.getCfg();
     const rel = await this.latest(TG_REPO);
     const remote = normVer(rel.tag_name);
@@ -276,7 +346,7 @@ for ($i = 0; $i -lt 40; $i++) { [StHide]::Hide('zapret:'); Start-Sleep -Millisec
     fs.mkdirSync(TMP, { recursive: true });
     fs.mkdirSync(TG_DIR, { recursive: true });
     const tmp = path.join(TMP, name);
-    await this.download(asset.browser_download_url, tmp, `Скачиваю TG WS Proxy ${remote}…`);
+    await this.download(asset, tmp, `Скачиваю TG WS Proxy ${remote}…`);
     const wasRunning = await processRunning('TgWsProxy.exe');
     if (wasRunning) await this.stopTgNow();
     if (installed) fs.copyFileSync(TG_EXE, `${TG_EXE}.old`);
@@ -291,8 +361,12 @@ for ($i = 0; $i -lt 40; $i++) { [StHide]::Hide('zapret:'); Start-Sleep -Millisec
 
   async startTgNow() {
     if (await processRunning('TgWsProxy.exe')) return;
+    await this.secure();
     if (!fs.existsSync(TG_EXE)) throw new Error('TG WS Proxy не установлен');
-    const p = spawn(TG_EXE, [], { cwd: TG_DIR, detached: true, stdio: 'ignore' });
+    // Без этого библиотеки распаковались бы в общую временную папку, куда может писать любая программа
+    fs.rmSync(RUN_DIR, { recursive: true, force: true });
+    fs.mkdirSync(RUN_DIR, { recursive: true });
+    const p = spawn(TG_EXE, [], { cwd: TG_DIR, detached: true, stdio: 'ignore', env: { ...process.env, TEMP: RUN_DIR, TMP: RUN_DIR } });
     p.unref();
     await wait(800);
     this.log('TG WS Proxy запущен');
@@ -314,6 +388,7 @@ for ($i = 0; $i -lt 40; $i++) { [StHide]::Hide('zapret:'); Start-Sleep -Millisec
   /** Привести процессы к настройкам: включено ли, какие компоненты, пауза из-за туннеля. */
   apply() {
     return this.run('Применяю…', async () => {
+      await this.secure();
       const c = this.getCfg();
       const wantZ = !!(c.enabled && c.zapret);
       const wantT = !!(c.enabled && c.tg);
@@ -337,6 +412,8 @@ for ($i = 0; $i -lt 40; $i++) { [StHide]::Hide('zapret:'); Start-Sleep -Millisec
   /** Проверить обновления (и установить, если install). Тихий режим — без ошибок в интерфейсе. */
   checkUpdates({ install = true, silent = false } = {}) {
     return this.run('Проверяю обновления…', async () => {
+      await this.secure();
+      await this.refresh();
       const c = this.getCfg();
       const res = {};
       for (const [key, repo, ver, inst] of [['zapret', ZAPRET_REPO, c.zapretVersion, () => this.installZapret()], ['tg', TG_REPO, c.tgVersion, () => this.installTg()]]) {
@@ -357,9 +434,10 @@ for ($i = 0; $i -lt 40; $i++) { [StHide]::Hide('zapret:'); Start-Sleep -Millisec
     if (await processRunning('TgWsProxy.exe')) await this.stopTgNow();
   }
 
-  openFolder() { fs.mkdirSync(BASE, { recursive: true }); spawn('explorer.exe', [BASE], { detached: true, stdio: 'ignore' }).unref(); }
+  async openFolder() { await this.secure(true); spawn('explorer.exe', [BASE], { detached: true, stdio: 'ignore' }).unref(); }
 
-  openTests() {
+  async openTests() {
+    await this.secure();
     const svc = path.join(ZAPRET_DIR, 'service.bat');
     if (!fs.existsSync(svc)) throw new Error('zapret ещё не установлен — включите обход');
     spawn('cmd.exe', ['/d', '/s', '/c', `"start "zapret tests" "${svc}""`],
@@ -368,7 +446,7 @@ for ($i = 0; $i -lt 40; $i++) { [StHide]::Hide('zapret:'); Start-Sleep -Millisec
 
   /** Исключение папки в Защитнике Windows — только по явной просьбе пользователя. */
   async addDefenderExclusion() {
-    fs.mkdirSync(BASE, { recursive: true });
+    await this.secure(true);
     await runPsFree(`Add-MpPreference -ExclusionPath ${q(BASE)}; 'ok'`, 60000);
     this.log(`Папка ${BASE} добавлена в исключения Защитника Windows`);
   }
@@ -395,8 +473,9 @@ for ($i = 0; $i -lt 40; $i++) { [StHide]::Hide('zapret:'); Start-Sleep -Millisec
     };
     setTimeout(tick, 60 * 1000);
     setInterval(tick, 30 * 60 * 1000);
-    if (this.getCfg().enabled) this.apply().catch(() => {});
+    // папку закрываем и тогда, когда обход выключен: в ней не должно лежать ничего чужого
+    if (this.getCfg().enabled) this.apply().catch(() => {}); else this.run('', () => this.secure()).catch(() => {});
   }
 }
 
-module.exports = { Bypass, BASE, TG_EXE, ZAPRET_DIR, isNewer };
+module.exports = { Bypass, readUserFiles, assetSum, verifyFile, BASE, TG_EXE, ZAPRET_DIR, isNewer };

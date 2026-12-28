@@ -8,7 +8,7 @@
     settings: {}, tunnel: 'off', lastError: '', leaks: [], checkedAt: 0, health: null, phase: 0, left: false, places: { zone: Intl.DateTimeFormat().resolvedOptions().timeZone },
     programs: [], guarded: [], excluded: [], guard: null, byp: null, upd: { state: 'idle', version: '' }, log: [], max: false, ip: '',
     // только этого окна
-    tab: 'home', sub: '', open: '', planet: false, held: false, query: '', picked: {}, installed: null, form: {}, saved: true, done: false, pass: false, stopping: false, checking: false, copied: false, legacy: false, sp: null, spRun: false, dns: null,
+    tab: 'home', sub: '', open: '', planet: false, held: false, query: '', picked: {}, installed: null, form: {}, saved: true, done: false, pass: false, stopping: false, sure: 0, checking: false, copied: false, legacy: false, sp: null, spRun: false, dns: null,
   };
   let queued = false, globe = null;
   const set = (o) => { Object.assign(S, o); if (!queued) { queued = true; queueMicrotask(() => { queued = false; draw(); }); } };
@@ -26,7 +26,16 @@
     if (st === 'off' || (st === 'fail' && !S.left)) {
       if (!S.settings.host) { set({ tab: 'settings', sub: 'proxy' }); toast('Укажите адрес и порт прокси'); return; }
       try { await api.connect(); } catch (e) { toast(cleanErr(e)); }
-    } else await stop();
+    } else {
+      // В виджете легко нажать случайно, а отключение сразу открывает сайтам ваш IP: просим второе нажатие
+      if (planLayout(innerWidth, innerHeight, false, devicePixelRatio).mini) {
+        const now = Date.now();
+        if (!S.sure) { set({ sure: now }); toggle.t = setTimeout(() => set({ sure: 0 }), 4000); return; }
+        if (now - S.sure < 500) return; // двойной щелчок — это всё ещё одно случайное нажатие
+      }
+      clearTimeout(toggle.t); set({ sure: 0 });
+      await stop();
+    }
   }
   async function stop() { set({ stopping: true, left: false }); try { await api.disconnect(); } catch (e) { toast(cleanErr(e)); } finally { set({ stopping: false }); } }
   async function check() { if (S.checking) return; set({ checking: true }); try { await api.leakTest(); } catch (e) { toast(cleanErr(e)); } finally { set({ checking: false }); if (globe) globe.pulse(); } }
@@ -133,8 +142,8 @@
 
     // настройки
     const f = proxyForm(), portBad = !/^\d+$/.test(f.port) || +f.port < 1 || +f.port > 65535, hostBad = !f.host.trim() || /\s/.test(f.host.trim()), edit = (k) => (e) => set({ form: { ...S.form, [k]: e.target.value }, saved: false });
-    const has = (k) => set0[k] !== false, opt = { start: !!set0.autostart, auto: !!set0.autoConnect, tz: has('syncTimezone'), geo: has('hideLocation'), dns: has('fakeIp'), stack: has('fastStack'), lan: !!set0.allowLan, mini: !!set0.startMini, top: !!set0.widgetTop, zap: !!bc.zapret, tg: !!bc.tg, pause: bc.pauseWithTunnel !== false, upd: bc.autoUpdate !== false };
-    const key = { start: 'autostart', auto: 'autoConnect', tz: 'syncTimezone', geo: 'hideLocation', dns: 'fakeIp', stack: 'fastStack', lan: 'allowLan', mini: 'startMini', top: 'widgetTop' }, bk = { zap: 'zapret', tg: 'tg', pause: 'pauseWithTunnel', upd: 'autoUpdate' };
+    const has = (k) => set0[k] !== false, opt = { start: !!set0.autostart, auto: !!set0.autoConnect, tz: has('syncTimezone'), geo: has('hideLocation'), place: has('askPlace'), dns: has('fakeIp'), stack: has('fastStack'), lan: !!set0.allowLan, mini: !!set0.startMini, top: !!set0.widgetTop, zap: !!bc.zapret, tg: !!bc.tg, pause: bc.pauseWithTunnel !== false, upd: bc.autoUpdate !== false };
+    const key = { start: 'autostart', auto: 'autoConnect', tz: 'syncTimezone', geo: 'hideLocation', place: 'askPlace', dns: 'fakeIp', stack: 'fastStack', lan: 'allowLan', mini: 'startMini', top: 'widgetTop' }, bk = { zap: 'zapret', tg: 'tg', pause: 'pauseWithTunnel', upd: 'autoUpdate' };
     const flip = { ...Object.fromEntries(Object.entries(key).map(([k, id]) => [k, () => prefs({ [id]: !opt[k] }, ['dns', 'stack', 'lan'].includes(k))])), ...Object.fromEntries(Object.entries(bk).map(([k, id]) => [k, () => bypassCall(() => api.bypassSet({ [id]: !opt[k] }))])) };
     const u = S.upd, upd = { idle: ['Обновления проверяются автоматически', 'Проверить'], checking: ['Проверяю обновления', 'Проверяю'], latest: ['Установлена последняя версия', 'Проверить'], available: [`Доступна версия ${u.available}`, 'Скачать'], downloading: [`Скачиваю, ${u.percent || 0}%`, 'Скачиваю'], ready: [`Версия ${u.available} готова`, 'Установить'], error: [u.error || 'Не получилось проверить', 'Повторить'] }[u.state] || ['', 'Проверить'];
     const sp = S.sp, lowMode = only || planet ? '' : bad && !S.left ? 'free' : lost ? 'again' : on || S.spRun ? 'speed' : '';
@@ -144,9 +153,9 @@
       // заголовок окна
       winMin: () => api.win('min'), winMax: () => api.win('max'), winMini: () => { set({ planet: false }); api.win('mini'); }, winBig: () => api.win('big'), winClose: () => api.win('close'), maxLabel: S.max ? 'Вернуть размер' : 'Развернуть', maxIcon: S.max ? 'M4 4V2h6v6H8M2 4h6v6H2z' : 'M2.5 2.5h7v7h-7z',
       // виджет
-      short: only ? (bypOn ? 'Обход включён' : 'Обход выключен') : S.stopping ? 'Отключаю…' : { off: 'Отключено', connecting: 'Включаю', on: 'Защищено', warn: 'Проблема', fail: S.left ? 'Закрыто' : 'Нет ответа', lost: 'Нет связи' }[st],
-      miniPlace: only ? 'IP не скрыт' : st === 'on' ? place.city : conn ? `Шаг ${step + 1} из 3` : st === 'warn' ? 'Откройте окно' : off ? 'IP не скрыт' : 'Интернет закрыт',
-      miniGuard: only ? '' : { off: '', connecting: 'Интернет закрыт', on: 'Утечек нет', warn: '', fail: 'IP не раскрыт', lost: 'IP не раскрыт' }[st], miniHint: 'Перетащите в удобное место, потяните за край, чтобы изменить размер',
+      short: S.sure && mini ? (L.kind === 'square' ? 'Отключу?' : 'Отключить?') : only ? (bypOn ? 'Обход включён' : 'Обход выключен') : S.stopping ? 'Отключаю…' : { off: 'Отключено', connecting: 'Включаю', on: 'Защищено', warn: 'Проблема', fail: S.left ? 'Закрыто' : 'Нет ответа', lost: 'Нет связи' }[st],
+      miniPlace: S.sure && mini ? (L.kind === 'square' ? 'Ещё раз' : 'Нажмите ещё раз') : only ? 'IP не скрыт' : st === 'on' ? place.city : conn ? `Шаг ${step + 1} из 3` : st === 'warn' ? 'Откройте окно' : off ? 'IP не скрыт' : 'Интернет закрыт',
+      miniGuard: S.sure && mini ? 'Сайты увидят ваш IP' : only ? '' : { off: '', connecting: 'Интернет закрыт', on: 'Утечек нет', warn: '', fail: 'IP не раскрыт', lost: 'IP не раскрыт' }[st], miniHint: 'Перетащите в удобное место, потяните за край, чтобы изменить размер',
       // планета
       planet, canLook: !mini && !planet && (desk || tab === 'home'), lookR: desk ? (L.panel || 0) + 16 : 14, lookT: 52, zoomR: desk ? 20 : 14, globeLabel: on ? `Планета: линия от вас до прокси, ${place.city}` : 'Планета', globeCursor: up ? 'pointer' : !planet ? 'default' : S.held ? 'grabbing' : 'grab',
       openPlanet: () => { globe.openPlanet(L.r0); set({ planet: true }); }, closePlanet: () => { globe.over = null; set({ planet: false }); }, closer: () => globe.zoomBy(1.3), farther: () => globe.zoomBy(1 / 1.3),
@@ -158,7 +167,7 @@
       swap: ['off', 'connecting', 'on', 'fail', 'warn', 'lost'].indexOf(st) + (conn ? step : 0) + (S.stopping ? 1 : 0) & 1 ? 's6-in1' : 's6-in0', toggle,
       stateTitle: S.stopping ? 'Отключаю…' : only ? (byp?.busy ? 'Запускаю обход' : bypHalf ? 'Обход частично' : bypOn ? 'Обход включён' : 'Обход выключен') : { off: 'Отключено', connecting: 'Подключение…', on: 'Защищено', warn: 'Есть проблема', fail: S.left ? 'Интернет закрыт' : 'Нет ответа', lost: 'Связь оборвалась' }[st],
       stateSub: S.stopping ? 'Возвращаю настройки Windows' : only ? (byp?.busy || (bypHalf ? byp.error || 'Выберите другую стратегию в разделе «Обход»' : bypOn ? 'Прокси не используется, сайты видят ваш IP' : 'Нажмите, чтобы открыть Discord, YouTube и Telegram')) : { off: set0.host ? 'Нажмите, чтобы подключиться' : 'Сначала укажите прокси', connecting: ['Закрываю прямой выход в интернет', 'Поднимаю туннель до прокси', 'Проверяю, нет ли утечек'][step], on: S.ip ? `Сайты видят ${S.ip}, ${place.city}` : `Сайты видят IP прокси, ${place.city}`, warn: problem || 'Откройте раздел «Защита»', fail: S.left ? 'Защита осталась после сбоя. Нажмите, чтобы вернуть интернет' : `Интернет закрыт. ${S.lastError ? S.lastError.charAt(0).toUpperCase() + S.lastError.slice(1) : 'Нажмите, чтобы повторить'}`, lost: 'Интернет закрыт, восстанавливаю туннель' }[st],
-      powerLabel: only ? (bypOn ? 'Выключить обход' : 'Включить обход') : off ? 'Подключить' : conn ? 'Отменить подключение' : bad && !S.left ? 'Повторить подключение' : bad ? 'Вернуть интернет' : 'Отключить',
+      powerLabel: S.sure && mini ? 'Нажмите ещё раз, чтобы отключить' : only ? (bypOn ? 'Выключить обход' : 'Включить обход') : off ? 'Подключить' : conn ? 'Отменить подключение' : bad && !S.left ? 'Повторить подключение' : bad ? 'Вернуть интернет' : 'Отключить',
       netLive: lowMode === 'speed' && !!sp, netIdle: lowMode === 'speed' && !sp, netIdleText: 'Скорость не измерялась', down: sp ? num(sp[0], 1) : '', up: sp ? num(sp[1], 1) : '', netTail: sp && sp[2] && !S.spRun ? `Мбит/с, пинг ${sp[2]} мс` : 'Мбит/с',
       hasLow: !!lowMode, deskLow: lowMode === 'speed' && !sp && !S.spRun ? 'Измерить скорость' : lowMode === 'free' ? 'Отключить и вернуть интернет' : lowMode === 'again' ? 'Подключить заново' : S.spRun ? 'Остановить' : 'Повторить', lowBtn: lowMode === 'free' ? 'Отключить и вернуть интернет' : lowMode === 'again' ? 'Подключить заново' : S.spRun ? 'Остановить' : sp ? 'Повторить' : 'Измерить', lowAct: lowMode === 'free' ? stop : lowMode === 'again' ? () => api.connect().catch((e) => toast(cleanErr(e))) : measure,
       // разделы
@@ -196,7 +205,7 @@
     if (sub === 'log' && stick) { const l = $('log'); l.scrollTop = l.scrollHeight; }
     if (!globe) globe = new Globe($('globe'));
     globe.apps = S.programs.filter((p) => !p.direct).map((p) => p.name); globe.zooms = [(L.r0 || 0) * 0.85, (L.r0 || 0) * 2.7]; globe.tags = !mini; globe.clear = L.kind === 'strip'; globe.state.ping = sp && !S.spRun ? sp[2] : 0;
-    globe.updateView({ guess: !S.places.own, st: only ? 'off' : st, ai: place.ai, bi: place.bi, city: place.city, p: off || only ? 0 : bad ? 0.56 : conn ? [0.3, 0.64, 0.9][step] : 1, box: L.box, lit, tilt: L.tilt, up, upH: L.upH, py: L.py, ph: L.ph, planet: planet && !mini, busy: S.spRun });
+    globe.updateView({ guess: S.places.own ? '' : has('askPlace') ? 'Вы (место уточняю)' : 'Вы (примерно)', st: only ? 'off' : st, ai: place.ai, bi: place.bi, city: place.city, p: off || only ? 0 : bad ? 0.56 : conn ? [0.3, 0.64, 0.9][step] : 1, box: L.box, lit, tilt: L.tilt, up, upH: L.upH, py: L.py, ph: L.ph, planet: planet && !mini, busy: S.spRun });
     if (changed) { if (!planet) globe.jump(); globe.resize(); }
   }
 
@@ -210,6 +219,7 @@
   const askIp = async () => { const i = await api.proxyInfo().catch(() => ({})); if (S.tunnel === 'on') set({ ip: i.ip || '' }); };
   function takeState(d) {
     const was = S.tunnel;
+    if (was !== d.state) set({ sure: 0 });
     set({ tunnel: d.state, lastError: d.lastError || '', leaks: d.leakResults || [], checkedAt: d.leakCheckedAt || 0, left: false });
     if (d.state === 'on') askIp(); else set({ ip: '', sp: null });
     if (was !== d.state) loadApps();

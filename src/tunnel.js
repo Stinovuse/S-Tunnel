@@ -140,13 +140,13 @@ class Tunnel extends EventEmitter {
 
       // Запоминаем реальный IP до подключения (только чтобы сравнить в проверках; не показывается и никуда не отправляется)
       if (!ksActive) {
-        const [r4, r6] = await step('замер вашего IP', Promise.allSettled([leak.publicIPv4(5000), leak.publicIPv6(2500)]));
+        const [r4] = await step('замер вашего IP', Promise.allSettled([leak.ownIPv4(5000)]));
         this.real = {
           realIPv4: r4.status === 'fulfilled' ? r4.value : undefined,
-          realIPv6: r6.status === 'fulfilled' ? r6.value : undefined,
+          realIPv6: leak.ownIPv6()[0],
         };
         this.prints.add(this.real.realIPv4);
-        this.prints.add(this.real.realIPv6);
+        for (const ip of leak.ownIPv6()) this.prints.add(ip);
       }
 
       session.begin(); // с этого момента запросы проверок принадлежат этому подключению

@@ -7,11 +7,14 @@
 const { app } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
+const protect = require('./protect');
 
 let autoUpdater = null;
 try { ({ autoUpdater } = require('electron-updater')); } catch { /* dev без зависимостей */ }
 
 const CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
+const SETUP_DIR = path.join(process.env.ProgramData || 'C:\\ProgramData', 'STunnel-Update');
 
 class Updater {
   /** @param {{tunnel, send, log, willAutoConnect?: () => boolean}} o */
@@ -39,7 +42,9 @@ class Updater {
     });
     autoUpdater.on('update-not-available', () => { this.retries = 0; this.set({ state: 'latest' }); });
     autoUpdater.on('download-progress', (p) => this.set({ state: 'downloading', percent: Math.round(p.percent) }));
-    autoUpdater.on('update-downloaded', (i) => { this.set({ state: 'ready', available: i.version }); this.log(`Версия ${i.version} скачана — можно установить`); });
+    autoUpdater.on('update-downloaded', (i) => {
+      this.setup = { file: i.downloadedFile, sha512: ((i.files || []).find((f) => /\.exe$/i.test(f.url)) || i).sha512 };
+      this.set({ state: 'ready', available: i.version }); this.log(`Версия ${i.version} скачана — можно установить`); });
     autoUpdater.on('error', (e) => this.onError(e));
   }
 
@@ -85,8 +90,24 @@ class Updater {
    * Установка. Если туннель включён: ядро стоп, kill switch НЕ снимаем, после перезапуска —
    * автоподключение. Если выключен — обычный перезапуск без подключения.
    */
-  install(onBeforeQuit) {
+  async install(onBeforeQuit) {
     if (this.status.state !== 'ready') return;
+    // Установщик скачан в папку, куда может писать любая ваша программа, а запускается от администратора.
+    // Поэтому копия кладётся в закрытую папку, сверяется с суммой из релиза ещё раз, и запускается именно она.
+    try {
+      const { file, sha512 } = this.setup;
+      await protect.recreate(SETUP_DIR);
+      const copy = path.join(SETUP_DIR, path.basename(file));
+      await fs.promises.copyFile(file, copy);
+      const h = crypto.createHash('sha512');
+      for await (const part of fs.createReadStream(copy)) h.update(part);
+      if (!sha512 || h.digest('base64') !== sha512) throw new Error('установщик не совпал с контрольной суммой, обновление не запущено');
+      Object.defineProperty(autoUpdater, 'installerPath', { configurable: true, get: () => copy });
+    } catch (e) {
+      this.log(`Обновление: ${e.message}`);
+      this.set({ state: 'error', error: shortErr(e) });
+      return;
+    }
     if (this.tunnel.state !== 'off') { try { fs.writeFileSync(this.flagPath, '1'); } catch {} }
     onBeforeQuit();
     setImmediate(() => autoUpdater.quitAndInstall(true, true));

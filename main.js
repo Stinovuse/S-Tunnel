@@ -7,6 +7,7 @@ const { PROTOCOLS } = require('./src/core-config');
 const firewall = require('./src/firewall');
 const tz = require('./src/timezone');
 const privacy = require('./src/privacy');
+const protect = require('./src/protect');
 const { Updater } = require('./src/updater');
 const { HealthMonitor } = require('./src/health');
 const { AppGuard } = require('./src/appguard');
@@ -664,6 +665,8 @@ app.whenReady().then(async () => {
     dialog.showErrorBox('S Tunnel', 'Нужны права администратора (TUN-адаптер и брандмауэр). Запустите приложение от имени администратора.');
   }
   const s = loadSettings();
+  // папка, из которой фоновая защита работает от имени системы: закрываем её до первого обращения
+  await protect.lockState(path.dirname(FAKEIP_DB)).catch((e) => tunnel.log(`Папка состояния: ${e.message}`));
   guard.start().catch((e) => tunnel.log(`Фоновая защита приложений: ${e.message}`));
   health.start();
   bypass.start();

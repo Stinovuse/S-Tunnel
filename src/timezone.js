@@ -40,7 +40,6 @@ async function detectProxyTimezone() {
   const sources = [
     async () => { const j = await getJson('https://ipwho.is/'); if (j.success === false) throw new Error(j.message); return { iana: j.timezone?.id, ip: j.ip, place: [j.city, j.country].filter(Boolean).join(', ') }; },
     async () => { const j = await getJson('https://ipapi.co/json/'); return { iana: j.timezone, ip: j.ip, place: [j.city, j.country_name].filter(Boolean).join(', ') }; },
-    async () => { const j = await getJson('https://ipinfo.io/json'); return { iana: j.timezone, ip: j.ip, place: [j.city, j.country].filter(Boolean).join(', ') }; },
   ];
   // все сервисы одновременно — берём первый корректный ответ
   try {

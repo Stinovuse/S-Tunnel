@@ -1,571 +1,233 @@
 'use strict';
-const $ = (id) => document.getElementById(id);
-const api = window.stunnel;
+// Главное окно. Состояние приходит из main.js (туннель, проверки, программы, обход), здесь — только показ и кнопки.
+(() => {
+  const api = window.stunnel, $ = (id) => document.getElementById(id);
+  const render = mountView($('view'), $('root'));
+  const S = {
+    // из главного процесса
+    settings: {}, tunnel: 'off', lastError: '', leaks: [], checkedAt: 0, health: null, phase: 0, left: false, places: { zone: Intl.DateTimeFormat().resolvedOptions().timeZone },
+    programs: [], guarded: [], excluded: [], guard: null, byp: null, upd: { state: 'idle', version: '' }, log: [], full: false, ip: '',
+    // только этого окна
+    tab: 'home', sub: '', open: '', planet: false, held: false, query: '', picked: {}, installed: null, form: {}, saved: true, done: false, pass: false, stopping: false, checking: false, copied: false, legacy: false, sp: null, spRun: false, dns: null,
+  };
+  let queued = false, globe = null;
+  const set = (o) => { Object.assign(S, o); if (!queued) { queued = true; queueMicrotask(() => { queued = false; draw(); }); } };
+  const cleanErr = (e) => String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+  function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('is-on'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('is-on'), 3800); }
+  const plural = (n, a, b, c) => { const m = n % 10, h = n % 100; return m === 1 && h !== 11 ? a : m >= 2 && m <= 4 && (h < 12 || h > 14) ? b : c; };
+  const num = (v, d) => (v ? v.toFixed(d).replace('.', ',') : '…');
+  const low = (x) => String(x).toLowerCase();
 
-let current = 'off';
-let mode = 'full';      // 'full' — прокси + обход, 'bypass' — только обход
-let settings = {};
-let health = null;
-let lastStatus = { state: 'off', leakResults: [] };
+  // ---------- действия ----------
+  async function toggle() {
+    const { st } = readStatus(S);
+    if (S.settings.mode === 'bypass') { if (S.byp && !S.byp.busy) await bypassCall(() => api.bypassSet({ enabled: !S.byp.cfg.enabled })); return; }
+    if (S.stopping) return;
+    if (st === 'off' || (st === 'fail' && !S.left)) {
+      if (!S.settings.host) { set({ tab: 'settings', sub: 'proxy' }); toast('Укажите адрес и порт прокси'); return; }
+      try { await api.connect(); } catch (e) { toast(cleanErr(e)); }
+    } else await stop();
+  }
+  async function stop() { set({ stopping: true, left: false }); try { await api.disconnect(); } catch (e) { toast(cleanErr(e)); } finally { set({ stopping: false }); } }
+  async function check() { if (S.checking) return; set({ checking: true }); try { await api.leakTest(); } catch (e) { toast(cleanErr(e)); } finally { set({ checking: false }); if (globe) globe.pulse(); } }
+  async function measure() {
+    if (S.spRun) { api.speedCancel(); return; }
+    set({ spRun: true, sp: [0, 0, 0] });
+    try { const r = await api.speedTest(); if (r.error) { toast(r.error); set({ sp: null }); } else set({ sp: [r.download, r.upload, r.ping] }); }
+    catch (e) { toast(cleanErr(e)); set({ sp: null }); } finally { set({ spRun: false }); }
+  }
+  async function prefs(o, note) { try { takeSettings(await api.savePrefs(o)); if (note && S.tunnel === 'on') toast('Сохранено. Подключитесь заново, чтобы применить'); } catch (e) { toast(cleanErr(e)); set({}); } }
+  async function bypassCall(fn, ok) { try { const r = await fn(); if (r && r.cfg) set({ byp: r }); if (ok) toast(ok); return r; } catch (e) { toast(cleanErr(e)); api.bypassStatus().then((byp) => set({ byp })).catch(() => {}); } }
+  async function saveProxy() {
+    const f = proxyForm();
+    try {
+      takeSettings(await api.save({ ...S.settings, host: f.host, port: f.port, username: f.user, password: S.form.pass || '', protocol: f.proto }));
+      set({ form: {}, saved: true, done: true, pass: false }); setTimeout(() => set({ done: false }), 2600);
+      if (S.tunnel === 'on') toast('Сохранено. Подключитесь заново, чтобы применить');
+    } catch (e) { toast(cleanErr(e)); }
+  }
+  const proxyForm = () => ({ host: S.form.host ?? S.settings.host ?? '', port: String(S.form.port ?? S.settings.port ?? ''), user: S.form.user ?? S.settings.username ?? '', proto: S.form.proto ?? S.settings.protocol ?? 'socks5' });
+  function takeSettings(settings) { set({ settings, guarded: settings.guardedApps ? S.guarded : [], dns: null }); }
 
-function toast(msg) {
-  const t = $('toast'); t.textContent = msg; t.classList.remove('hidden');
-  clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.add('hidden'), 3500);
-}
-const cleanErr = (e) => String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
-function plural(n, a, b, c) { const m = n % 10, h = n % 100; return m === 1 && h !== 11 ? a : (m >= 2 && m <= 4 && (h < 12 || h > 14) ? b : c); }
+  // ---------- программы: одно правило на программу ----------
+  async function loadApps() {
+    const [guarded, excluded] = await Promise.all([api.appsList('guarded'), api.appsList('excluded')]);
+    const guard = guarded.length ? await api.guardStatus().catch(() => null) : null;
+    set({ guarded, excluded, guard });
+  }
+  async function setRule(app, rule) {
+    if (app.rule === rule || S.appBusy) return;
+    set({ appBusy: true });
+    try {
+      const list = { only: 'guarded', direct: 'excluded' };
+      if (app.rule !== 'proxy') await api.appsRemove(list[app.rule], app.path);
+      if (rule !== 'proxy') {
+        let r = await api.appsAddEntries(list[rule], [{ type: app.type, path: app.path, name: app.name }]);
+        // у программы из туннеля известен только файл: сначала пробуем всю её папку, иначе один .exe
+        if (r.errors?.length && app.exe) r = await api.appsAddEntries(list[rule], [{ type: 'exe', path: app.exe, name: app.name }]);
+        if (r.errors?.length) {
+          toast(r.errors.join('; '));
+          if (app.rule !== 'proxy') await api.appsAddEntries(list[app.rule], [{ type: app.type, path: app.path, name: app.name }]); // прежнее правило не теряем
+        }
+      }
+    } catch (e) { toast(cleanErr(e)); } finally { set({ appBusy: false }); loadApps(); }
+  }
+  const covers = (e, p) => { const a = low(e.path), b = low(p.path); return e.type === 'dir' ? b.startsWith(a.replace(/\\+$/, '') + '\\') : e.type === 'exe' ? a === b : b.includes('\\windowsapps\\') && b.includes(a.split('_')[0] + '_'); };
+  function allApps() {
+    const own = [...S.guarded.map((a) => ({ ...a, rule: 'only' })), ...S.excluded.map((a) => ({ ...a, rule: 'direct' }))].map((a) => ({ ...a, live: S.programs.some((p) => covers(a, p)) }));
+    const rest = S.programs.filter((p) => !own.some((a) => covers(a, p) || low(a.name) === low(p.name))).map((p) => ({ name: p.name, exe: p.path, type: 'dir', path: p.path.replace(/\\[^\\]*$/, ''), rule: 'proxy', live: true }));
+    return [...own, ...rest];
+  }
+  async function openPick() { set({ sub: 'pick', tab: 'apps', query: '', picked: {} }); try { set({ installed: await api.appsInstalled() }); } catch { set({ installed: [] }); } }
+  async function addPicked(run) { set({ appBusy: true }); try { const r = await run(); if (r.errors?.length) toast(r.errors.join('; ')); else set({ sub: '', picked: {} }); } catch (e) { toast(cleanErr(e)); } finally { set({ appBusy: false }); loadApps(); } }
 
-// ---------- вкладки ----------
-function showTab(name) {
-  if (mode === 'bypass' && (name === 'apps' || name === 'check')) name = 'home';
-  document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.id === `tab-${name}`));
-  document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
-  $('tab-' + name).parentElement.scrollTop = 0;
-}
-document.querySelectorAll('.tabs button').forEach((b) => { b.onclick = () => showTab(b.dataset.tab); });
-$('tileProt').onclick = () => showTab('check');
-$('tileProto').onclick = () => showTab('settings');
+  // ---------- проверки ----------
+  const ORDER = ['ipv4', 'ipv6', 'dns', 'udp', 'killswitch', 'bypass', 'oldconn', 'tz', 'location', 'guard', 'excl', 'vm'];
+  const NICE = { ipv4: 'Адрес IPv4', ipv6: 'Адрес IPv6', dns: 'DNS', udp: 'UDP: звонки и игры', killswitch: 'Без прокси интернета нет', bypass: 'Выход мимо туннеля', oldconn: 'Старые соединения', guard: 'Только с прокси', excl: 'Мимо прокси' };
+  const BLANK = ['ipv4', 'ipv6', 'dns', 'udp', 'killswitch', 'bypass', 'oldconn', 'tz'].map((key) => ({ key, name: NICE[key] || 'Часовой пояс' }));
+  function readChecks() {
+    const res = S.leaks, by = res.filter((r) => r.key === 'bypass'), bad = by.filter((r) => !r.ok), list = res.filter((r) => r.key !== 'bypass').map((r) => ({ ...r, name: NICE[r.key] || r.name }));
+    if (by.length) list.push(bad.length ? { key: 'bypass', ok: false, name: NICE.bypass, detail: bad.map((r) => `${r.name}: ${r.detail}`).join('; ') } : { key: 'bypass', ok: true, name: NICE.bypass, detail: `закрыт на всех сетевых адаптерах (${by.length} ${plural(by.length, 'проверка', 'проверки', 'проверок')})` });
+    const at = (r) => { const i = ORDER.indexOf(r.key); return i < 0 ? 99 : i; };
+    return list.sort((a, b) => at(a) - at(b));
+  }
 
-// ---------- настройки ----------
-const PROTO_NAME = { socks5: 'SOCKS5', https: 'HTTPS', http: 'HTTP' };
-const HINTS = {
-  socks5: 'UDP идёт через прокси, если сервер его поддерживает. Канал до прокси не шифруется.',
-  https: 'Канал до прокси зашифрован. UDP заблокирован.',
-  http: 'Без шифрования канала. UDP заблокирован.',
-};
-function protoHint() { $('protoHint').textContent = HINTS[$('protocol').value] || ''; }
-$('protocol').onchange = protoHint;
-
-function fillSettings(s) {
-  settings = s;
-  $('autostart').checked = !!s.autostart;
-  setMode(s.mode || 'full');
-  $('host').value = s.host || '';
-  $('port').value = s.port || '';
-  $('username').value = s.username || '';
-  $('password').value = '';
-  $('password').placeholder = s.hasPassword ? '•••••• (сохранён)' : '';
-  $('protocol').value = s.protocol || 'http';
-  protoHint();
-  $('allowLan').checked = !!s.allowLan;
-  $('autoConnect').checked = !!s.autoConnect;
-  $('syncTimezone').checked = s.syncTimezone !== false;
-  $('fakeIp').checked = s.fakeIp !== false;
-  $('fastStack').checked = s.fastStack !== false;
-  $('hideLocation').checked = s.hideLocation !== false;
-  $('dnsServer').value = s.dnsServer || '1.1.1.1';
-  $('protoValue').textContent = s.host ? (PROTO_NAME[s.protocol] || s.protocol) : 'не настроен';
-}
-
-async function save({ quiet = false } = {}) {
-  try {
-    const s = await api.save({
-      host: $('host').value, port: $('port').value, username: $('username').value,
-      password: $('password').value, protocol: $('protocol').value, allowLan: $('allowLan').checked,
-      syncTimezone: $('syncTimezone').checked, fakeIp: $('fakeIp').checked, fastStack: $('fastStack').checked, hideLocation: $('hideLocation').checked, dnsServer: $('dnsServer').value.trim(),
-    });
-    fillSettings(s);
-    if (!quiet) toast(current === 'on' ? 'Сохранено. Переподключитесь, чтобы применить.' : 'Сохранено');
+  // ---------- размеры сцены ----------
+  let size = '';
+  function layout() {
+    const key = [S.full, innerWidth, innerHeight, devicePixelRatio].join(); if (key === size) return false; size = key;
+    if (S.full) {
+      const w = innerWidth, h = innerHeight, vw = w - 440, area = w * h, q = Math.min(2, Math.max(1, devicePixelRatio), Math.sqrt(3.6e6 / area));
+      setScene({ W: w, H: h - 100, HC: h, FAR: 330, TOP: 96, CX: vw / 2, FADE: 250, VW: vw, X0: 70, X1: vw - 70, Q: Math.max(q, 0.8), TAG: 15, FPS: 30 });
+    } else setScene({ W: 460, H: 460, HC: 720, FAR: 202, TOP: 58, CX: 230, FADE: 120, VW: 460, X0: 34, X1: 426, Q: Math.min(2, Math.max(1.5, devicePixelRatio)), TAG: 13, FPS: 30 });
     return true;
-  } catch (e) { toast(cleanErr(e)); return false; }
-}
-$('save').onclick = () => save();
-// переключатели сохраняются сразу
-['syncTimezone', 'allowLan', 'fakeIp', 'fastStack', 'hideLocation'].forEach((id) => { $(id).onchange = () => { if ($('host').value) save(); }; });
-
-// ---------- режим работы и запуск с Windows ----------
-function setMode(m) {
-  mode = m;
-  document.body.classList.toggle('mode-bypass', m === 'bypass');
-  $('modeFull').classList.toggle('active', m === 'full');
-  $('modeBypass').classList.toggle('active', m === 'bypass');
-  $('modeFull').setAttribute('aria-checked', m === 'full');
-  $('modeBypass').setAttribute('aria-checked', m === 'bypass');
-  const guarded = (settings.guardedApps || []).length;
-  $('modeHint').textContent = m === 'bypass'
-    ? 'Без прокси: работают только zapret (Discord, YouTube) и TG WS Proxy (Telegram). Сайты видят ваш настоящий IP.'
-      + (guarded ? ` Приложения из «Только через S Tunnel» (${guarded}) в этом режиме остаются без интернета.` : '')
-    : 'Весь интернет идёт через прокси, без утечек IP. Zapret и Telegram настраиваются в плитке «Обход».';
-  const a = $('autostart').checked, c = $('autoConnect').checked;
-  $('autostartHint').textContent = !a ? ''
-    : m === 'bypass' ? 'При входе в Windows S Tunnel запустится в трее и включит обход, если он был включён.'
-    : c ? 'При входе в Windows S Tunnel запустится в трее и подключит прокси.'
-    : 'При входе в Windows S Tunnel запустится в трее без прокси. Обход (zapret, Telegram) включится, если он был включён.';
-  if (!['home', 'settings'].includes(document.querySelector('.tabs button.active')?.dataset.tab) && m === 'bypass') showTab('home');
-  renderHome();
-}
-async function savePrefs(patch) {
-  try { fillSettings(await api.savePrefs(patch)); }
-  catch (e) { toast(cleanErr(e)); fillSettings(settings); }
-}
-document.querySelectorAll('.seg button').forEach((b) => {
-  b.onclick = async () => {
-    if (b.dataset.mode === mode) return;
-    if (b.dataset.mode === 'bypass' && current !== 'off') toast('Отключаю прокси…');
-    await savePrefs({ mode: b.dataset.mode });
-    toast(mode === 'bypass' ? 'Режим «Только обход»' : 'Режим «Прокси + обход»');
-  };
-});
-$('autostart').onchange = (e) => savePrefs({ autostart: e.target.checked });
-$('autoConnect').onchange = (e) => savePrefs({ autoConnect: e.target.checked });
-
-// ---------- главная: кнопка и статус ----------
-$('toggle').onclick = async () => {
-  const btn = $('toggle');
-  if (btn.disabled) return;
-  if (mode === 'bypass') {
-    if (!byp) return;
-    btn.disabled = true;
-    try { renderBypass(await api.bypassSet({ enabled: !byp.cfg.enabled })); }
-    catch (e) { toast(cleanErr(e)); }
-    finally { btn.disabled = false; }
-    return;
   }
-  if (current === 'off') {
-    if (!$('host').value.trim()) { showTab('settings'); $('host').focus(); toast('Укажите адрес и порт прокси'); return; }
-    btn.disabled = true;
-    try { if (await save({ quiet: true })) await api.connect(); } finally { btn.disabled = current === 'connecting'; }
-  } else {
-    btn.disabled = true;
-    $('stateText').textContent = 'Отключаю…';
-    try { await api.disconnect(); } finally { btn.disabled = false; }
+
+  // ---------- показ ----------
+  const OK = 'M5 12.5l4.5 4.5L19 7.5', DASH = 'M7 12h10', WARN = 'M12 6v7.5M12 17.6v.2', LOAD = 'M12 3a9 9 0 1 0 9 9';
+  const green = '#7ee08c', soft = '#a9b6d4', amber = '#ffc98a', dot = (x) => (x ? 's6-radio is-on' : 's6-radio'), edge = (i) => (i ? '' : 'border-top: 0 !important');
+  const RULES = [['proxy', 'Через прокси', 'Обычное правило'], ['only', 'Только с прокси', 'Без туннеля интернета у программы нет'], ['direct', 'Мимо прокси', 'Сайты увидят ваш настоящий IP']];
+  function hexes(list) {
+    const n = list.length, c = Math.max(4, Math.ceil(n / 2)), k = Math.min(1, 164 / (37 * c + 19)), y0 = 46 - 16.5 * k;
+    return list.map((r, i) => { const row = i >= c ? 1 : 0, x = (20 + (i - row * c) * 37 + row * 18.5) * k, y = y0 + row * 33 * k; return { ...r, d: `${Array.from({ length: 6 }, (_, j) => { const t = (60 * j - 90) * RAD; return `${j ? 'L' : 'M'}${(x + 18.6 * k * Math.cos(t)).toFixed(1)} ${(y + 18.6 * k * Math.sin(t)).toFixed(1)}`; }).join('')}Z` }; });
   }
-};
+  function draw() {
+    const set0 = S.settings, only = set0.mode === 'bypass', now = readStatus(S), { st, step } = now, on = st === 'on' || st === 'warn', conn = st === 'connecting', off = st === 'off', bad = st === 'fail', lost = st === 'lost', full = S.full, { tab, sub, planet } = S;
+    const byp = S.byp, bc = byp?.cfg || {}, bypOn = !!bc.enabled, zapOk = !bc.zapret || byp.zapret || byp.paused, tgOk = !bc.tg || byp.tg, bypHalf = bypOn && !byp.busy && !(zapOk && tgOk);
+    const place = readPlaces(S.places), up = !full && tab !== 'home' && !planet, lit = only ? LIT[bypOn ? 'bypassOn' : 'bypassOff'] : LIT[st];
+    const changed = layout();
+    const go = (id) => () => { if (globe) globe.over = null; const same = tab === id && !sub; set({ tab: same && !full ? 'home' : id, sub: '' }); if (id === 'apps') loadApps(); if (id === 'bypass') { api.bypassStatus().then((b) => set({ byp: b })).catch(() => {}); api.bypassLegacy().then((legacy) => set({ legacy: !!legacy })).catch(() => {}); } };
+    const page = (id) => () => set({ sub: id, tab: 'settings' });
 
-async function refreshSub() {
-  const sub = $('stateSub');
-  if (mode === 'bypass') return;
-  if (current === 'off') { sub.textContent = 'Нажмите, чтобы подключиться'; return; }
-  if (current === 'connecting') { sub.textContent = 'Включаю защиту и туннель…'; return; }
-  if (current !== 'on') { sub.textContent = 'Интернет заблокирован — утечки нет'; return; }
-  const info = await api.proxyInfo().catch(() => ({}));
-  if (current !== 'on') return;
-  sub.textContent = info.ip ? `IP ${info.ip}${info.place ? ' · ' + info.place : ''}` : 'Определяю IP прокси…';
-}
+    // проверки
+    const wait = S.tunnel === 'on' && (!S.health || S.health.pending), rows = on && S.leaks.length ? readChecks() : BLANK, blank = rows === BLANK, fails = blank ? 0 : rows.filter((r) => !r.ok).length, busy = wait || S.checking;
+    const ago = S.checkedAt ? Math.max(0, Math.floor((Date.now() - S.checkedAt) / 1000)) : 0, when = ago < 3 ? 'только что' : ago < 60 ? `${ago} с назад` : ago < 3600 ? `${Math.floor(ago / 60)} мин назад` : new Date(S.checkedAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+    const flat = rows.map((r, i) => { const b = blank; return { name: r.name, text: b ? (wait ? 'Проверяю' : 'Не проверено') : r.detail.charAt(0).toUpperCase() + r.detail.slice(1), color: b ? (wait ? '#aebeff' : '#7584ab') : r.ok && !r.warn ? green : amber, icon: b ? (wait ? LOAD : DASH) : r.ok && !r.warn ? OK : WARN, spin: b && wait ? 's6-spin' : '', edge: i ? 'border-top-width: 1px' : 'border-top: 0 !important',
+      fill: b ? (wait ? '#3d4f94' : '#1a2446') : r.ok && !r.warn ? '#2f8f55' : '#a8743a', line: b ? (wait ? '#aebeff' : '#33426f') : r.ok && !r.warn ? green : amber }; });
+    const problem = S.health?.problems?.[0] || '';
 
-// Главная в режиме «Только обход»: большая кнопка включает zapret и Telegram
-function renderBypassHome() {
-  const p = $('toggle');
-  const st = byp;
-  ['banner', 'healthBanner'].forEach((id) => $(id).classList.add('hidden'));
-  if (!st) { p.className = 'power off'; $('stateText').textContent = 'Обход'; $('stateSub').textContent = ''; return; }
-  const c = st.cfg || {};
-  const okZ = !c.zapret || st.zapret, okT = !c.tg || st.tg;
-  let cls = 'off', title = 'Обход выключен', sub = 'Нажмите, чтобы включить Discord, YouTube и Telegram';
-  if (st.busy) { cls = 'busy'; title = st.busy; sub = 'Подождите…'; }
-  else if (c.enabled && okZ && okT) { cls = 'on'; title = 'Обход работает'; sub = [c.zapret && 'Discord, YouTube', c.tg && 'Telegram'].filter(Boolean).join(' · ') || 'Ничего не выбрано'; }
-  else if (c.enabled) { cls = 'warn'; title = 'Работает частично'; sub = st.error || 'Откройте плитку, чтобы выбрать другую стратегию'; }
-  p.className = `power ${cls}`;
-  p.disabled = !!st.busy;
-  $('stateText').textContent = title;
-  $('stateSub').textContent = sub;
-  const tile = (dot, val, want, run, onText) => {
-    $(dot).className = 'dot' + (run ? ' on' : (c.enabled && want ? ' warn' : ''));
-    $(val).className = 'tvalue' + (run ? ' ok' : (c.enabled && want ? ' warn' : ''));
-    $(val).textContent = !want ? 'Не выбран' : run ? onText : (c.enabled ? 'Не запущен' : 'Выкл');
-  };
-  tile('tzDot', 'tzValue', c.zapret, st.zapret, 'Работает');
-  tile('ttDot', 'ttValue', c.tg, st.tg, '127.0.0.1:1443');
-}
+    // программы
+    const apps = tab === 'apps' ? allApps() : [], busyApps = !!S.appBusy;
+    const appRows = apps.map((a, i) => { const r = RULES.find((x) => x[0] === a.rule), key = `${a.rule}|${a.path}`, open = S.open === key; return { name: a.name, letter: a.name.charAt(0).toUpperCase(), edge: edge(i), open, turn: open ? 270 : 90, rule: r[1], color: a.rule === 'direct' ? amber : a.rule === 'only' ? '#aebeff' : soft,
+      now: a.missing ? 'Не установлена' : a.rule === 'only' && !on ? 'Интернет закрыт, прокси выключен' : a.live ? (a.rule === 'direct' ? 'В сети, сайты видят ваш IP' : 'В сети') : a.rule === 'direct' ? 'Сайты видят ваш IP' : a.count ? `${a.count}${a.truncated ? '+' : ''} ${plural(a.count, 'файл', 'файла', 'файлов')} под защитой` : 'Сейчас не в сети',
+      toggle: () => set({ open: open ? '' : key }), removable: false, rules: RULES.map(([id, name, hint]) => ({ name, hint, on: id === a.rule, dot: dot(id === a.rule), pick: () => { set({ open: '' }); setRule(a, id); } })) }; });
+    const q = low(S.query.trim()), found = (S.installed || []).filter((a) => !q || low(a.name).includes(q) || low(a.path).includes(q)), chosen = (S.installed || []).filter((a) => S.picked[a.path]);
+    const guardWarn = !S.guarded.length || !S.guard ? '' : !S.guard.firewall ? 'Брандмауэр Windows выключен, блокировка не действует' : S.guard.task === 'Disabled' ? 'Фоновая защита отключена в Планировщике заданий' : S.guard.task === 'missing' ? 'Фоновая защита не установлена' : '';
 
-function renderHome() {
-  if (mode === 'bypass') return renderBypassHome();
-  const p = $('toggle');
-  const h = health;
-  let cls = 'off', title = 'Отключено';
-  if (current === 'connecting') { cls = 'busy'; title = 'Подключение…'; }
-  else if (current === 'broken') { cls = 'warn'; title = 'Обрыв соединения'; }
-  else if (current === 'error') { cls = 'bad'; title = 'Ошибка подключения'; }
-  else if (current === 'on') {
-    if (!h || h.pending) { cls = 'busy'; title = 'Проверяю защиту…'; }
-    else if (h.ok) { cls = 'on'; title = 'Защищено'; }
-    else { cls = 'warn'; title = 'Есть проблема с защитой'; }
+    // настройки
+    const f = proxyForm(), portBad = !/^\d+$/.test(f.port) || +f.port < 1 || +f.port > 65535, hostBad = !f.host.trim() || /\s/.test(f.host.trim()), edit = (k) => (e) => set({ form: { ...S.form, [k]: e.target.value }, saved: false });
+    const has = (k) => set0[k] !== false, opt = { start: !!set0.autostart, auto: !!set0.autoConnect, tz: has('syncTimezone'), geo: has('hideLocation'), dns: has('fakeIp'), stack: has('fastStack'), lan: !!set0.allowLan, widget: !!set0.widget, top: !!set0.widgetTop, zap: !!bc.zapret, tg: !!bc.tg, pause: bc.pauseWithTunnel !== false, upd: bc.autoUpdate !== false };
+    const key = { start: 'autostart', auto: 'autoConnect', tz: 'syncTimezone', geo: 'hideLocation', dns: 'fakeIp', stack: 'fastStack', lan: 'allowLan', widget: 'widget', top: 'widgetTop' }, bk = { zap: 'zapret', tg: 'tg', pause: 'pauseWithTunnel', upd: 'autoUpdate' };
+    const flip = { ...Object.fromEntries(Object.entries(key).map(([k, id]) => [k, () => prefs({ [id]: !opt[k] }, ['dns', 'stack', 'lan'].includes(k))])), ...Object.fromEntries(Object.entries(bk).map(([k, id]) => [k, () => bypassCall(() => api.bypassSet({ [id]: !opt[k] }))])) };
+    const u = S.upd, upd = { idle: ['Обновления проверяются автоматически', 'Проверить'], checking: ['Проверяю обновления', 'Проверяю'], latest: ['Установлена последняя версия', 'Проверить'], available: [`Доступна версия ${u.available}`, 'Скачать'], downloading: [`Скачиваю, ${u.percent || 0}%`, 'Скачиваю'], ready: [`Версия ${u.available} готова`, 'Установить'], error: [u.error || 'Не получилось проверить', 'Повторить'] }[u.state] || ['', 'Проверить'];
+    const sp = S.sp, lowMode = only || planet ? '' : bad && !S.left ? 'free' : lost ? 'again' : on || S.spRun ? 'speed' : '';
+
+    const scope = {
+      lit: `rgb(${lit.join(', ')})`, ...shutter(now, only, bypOn), full, small: !full, sky: full ? 'radial-gradient(1200px 860px at 240px 60px, #16204a 0%, #0d1530 46%, #0a1020 100%)' : 'radial-gradient(552px 422px at 101px 46px, #16204a 0%, #0d1530 46%, #0a1020 100%)',
+      // заголовок окна
+      titleBar: full ? '' : 'st-drag', winMin: () => api.win('min'), winFull: () => api.win('full'), winClose: () => api.win('close'), fullLabel: full ? 'Вернуть обычное окно' : 'На весь экран', fullIcon: full ? 'M10 5H7V2M2 7h3v3M7 5l3-3M5 7l-3 3' : 'M7 2h3v3M5 10H2V7M10 2L7 5M2 10l3-3',
+      // планета
+      planet, canLook: !planet && (full || tab === 'home'), lookR: full ? 464 : 14, lookT: full ? 60 : 52, zoomR: full ? 28 : 14, globeLabel: on ? `Планета: линия от вас до прокси, ${place.city}` : 'Планета', globeCursor: up ? 'pointer' : !planet ? 'default' : S.held ? 'grabbing' : 'grab',
+      openPlanet: () => { globe.openPlanet(full ? 360 : 208); set({ planet: true }); }, closePlanet: () => { globe.over = null; set({ planet: false }); }, closer: () => globe.zoomBy(1.3), farther: () => globe.zoomBy(1 / 1.3),
+      move: (e) => globe && globe.move(e), leave: () => globe && globe.leave(), grab: (e) => { if (up) set({ tab: 'home', sub: '' }); else if (planet) globe.grab(e, (held) => set({ held })); },
+      hudO: planet ? 0 : 1, hudV: planet ? 'hidden' : 'visible', hudY: planet ? 20 : up ? -307 : 0, titleK: up ? 0.69 : 1, subO: up ? 0 : 1, powerK: up ? 0.56 : 1, lowO: up || planet ? 0 : 1, lowV: up || planet ? 'hidden' : 'visible',
+      dockBox: full ? 'right: 0; top: 0; width: 440px; height: 100%; padding-top: 52px' : 'left: 0; right: 0; top: 232px; bottom: 0; border-radius: 22px 22px 0 0', dockO: planet ? 0 : 1, dockV: planet ? 'hidden' : 'visible', dockX: full && planet ? 60 : 0, dockY: full || up ? 0 : planet ? 430 : 412,
+      // статус
+      swap: ['off', 'connecting', 'on', 'fail', 'warn', 'lost'].indexOf(st) + (conn ? step : 0) + (S.stopping ? 1 : 0) & 1 ? 's6-in1' : 's6-in0', toggle,
+      stateTitle: S.stopping ? 'Отключаю…' : only ? (byp?.busy ? 'Запускаю обход' : bypHalf ? 'Обход частично' : bypOn ? 'Обход включён' : 'Обход выключен') : { off: 'Отключено', connecting: 'Подключение…', on: 'Защищено', warn: 'Есть проблема', fail: S.left ? 'Интернет закрыт' : 'Нет ответа', lost: 'Связь оборвалась' }[st],
+      stateSub: S.stopping ? 'Возвращаю настройки Windows' : only ? (byp?.busy || (bypHalf ? byp.error || 'Выберите другую стратегию в разделе «Обход»' : bypOn ? 'Прокси не используется, сайты видят ваш IP' : 'Нажмите, чтобы открыть Discord, YouTube и Telegram')) : { off: set0.host ? 'Нажмите, чтобы подключиться' : 'Сначала укажите прокси', connecting: ['Закрываю прямой выход в интернет', 'Поднимаю туннель до прокси', 'Проверяю, нет ли утечек'][step], on: S.ip ? `Сайты видят ${S.ip}, ${place.city}` : `Сайты видят IP прокси, ${place.city}`, warn: problem || 'Откройте раздел «Защита»', fail: S.left ? 'Защита осталась после сбоя. Нажмите, чтобы вернуть интернет' : `Интернет закрыт. ${S.lastError ? S.lastError.charAt(0).toUpperCase() + S.lastError.slice(1) : 'Нажмите, чтобы повторить'}`, lost: 'Интернет закрыт, восстанавливаю туннель' }[st],
+      powerLabel: only ? (bypOn ? 'Выключить обход' : 'Включить обход') : off ? 'Подключить' : conn ? 'Отменить подключение' : bad && !S.left ? 'Повторить подключение' : bad ? 'Вернуть интернет' : 'Отключить',
+      netLive: lowMode === 'speed' && !!sp, netIdle: lowMode === 'speed' && !sp, netIdleText: 'Скорость не измерялась', down: sp ? num(sp[0], 1) : '', up: sp ? num(sp[1], 1) : '', netTail: sp && sp[2] && !S.spRun ? `Мбит/с, пинг ${sp[2]} мс` : 'Мбит/с',
+      hasLow: !!lowMode, lowBtn: lowMode === 'free' ? 'Отключить и вернуть интернет' : lowMode === 'again' ? 'Подключить заново' : S.spRun ? 'Остановить' : sp ? 'Повторить' : 'Измерить', lowAct: lowMode === 'free' ? stop : lowMode === 'again' ? () => api.connect().catch((e) => toast(cleanErr(e))) : measure,
+      // разделы
+      isTabApps: tab === 'apps', isTabCheck: tab === 'check', isTabBypass: tab === 'bypass', isTabSettings: tab === 'settings', goApps: go('apps'), goCheck: go('check'), goBypass: go('bypass'), goSettings: go('settings'), goBack: () => set({ sub: '', form: {}, saved: true, pass: false }),
+      isApps: tab === 'apps' && sub !== 'pick', isPick: tab === 'apps' && sub === 'pick', isCheck: tab === 'check', isBypass: tab === 'bypass', isSettings: tab === 'settings' && !sub, isProxy: tab === 'settings' && sub === 'proxy', isLog: tab === 'settings' && sub === 'log',
+      dotCheck: only ? 'transparent' : wait ? '#aebeff' : on ? (fails || !S.health?.ok ? amber : '#56d364') : bad || lost ? amber : 'transparent', dotBypass: !bypOn ? 'transparent' : byp.busy ? '#aebeff' : bypHalf ? amber : byp.paused && !bc.tg ? '#8f9dc0' : '#56d364',
+      // приложения
+      apps: appRows, noApps: !appRows.length, guardWarn, appsHint: only ? 'В режиме «Только обход» прокси выключен. Программы с правилом «Только с прокси» остаются без интернета.' : 'Всё идёт через прокси. Отдельной программе можно задать своё правило.', openPick,
+      query: S.query, search: (e) => set({ query: e.target.value }), found: found.map((a, i) => ({ name: a.name, maker: a.type === 'pkg' ? 'Приложение из Microsoft Store' : a.path, letter: a.name.charAt(0).toUpperCase(), edge: edge(i), on: !!S.picked[a.path], flip: () => set({ picked: { ...S.picked, [a.path]: !S.picked[a.path] } }) })),
+      nothing: !found.length, nothingText: S.installed ? 'Такой программы в списке нет. Укажите её файл .exe или папку кнопками ниже.' : 'Собираю список программ…', noPicked: !chosen.length || busyApps, addText: busyApps ? 'Добавляю' : chosen.length ? `Добавить: ${chosen.length}` : 'Выберите программы',
+      addPicked: () => addPicked(() => api.appsAddEntries('guarded', chosen)), pickFolder: () => addPicked(() => api.appsAddFolder('guarded')), pickExe: () => addPicked(() => api.appsAddExe('guarded')),
+      // защита
+      comb: hexes(flat), flat, score: only || !on ? 'Не проверено' : blank ? 'Проверяю' : `${rows.length - fails} из ${rows.length}`, sumTitle: only ? 'Прокси не используется' : wait ? 'Проверяю защиту' : !on ? (bad || lost ? 'Интернет закрыт' : 'Защита выключена') : fails ? (fails === 1 ? 'Одна проверка не пройдена' : `Не пройдено: ${fails}`) : 'Утечек нет',
+      sumWhen: only ? 'Сайты видят ваш IP' : !on ? (conn ? 'Это займёт несколько секунд' : 'Проверка начнётся после подключения') : S.checking ? 'Проверяю ещё раз' : `Проверено ${when}`, sumBtn: only ? 'Включить режим с прокси' : on ? (S.checking ? 'Проверяю' : fails ? 'Проверить снова' : 'Проверить') : bad || lost ? 'Подключить заново' : 'Подключить', sumBusy: !only && (busy || conn || S.stopping),
+      sumAct: only ? () => prefs({ mode: 'full' }) : on ? check : async () => { if (!full) set({ tab: 'home', sub: '' }); if (lost || (bad && !S.left)) api.connect().catch((e) => toast(cleanErr(e))); else toggle(); },
+      // обход
+      byp: bypOn, bypO: bypOn ? 1 : 0.6, flipBypass: () => bypassCall(() => api.bypassSet({ enabled: !bypOn })), bypBusy: byp?.busy || '', bypError: byp?.error || '', bypBusyNow: !!byp?.busy, legacy: S.legacy, legacyOff: () => bypassCall(async () => { await api.bypassLegacyRemove(); set({ legacy: false }); }, 'Автозапуск старой программы отключён'),
+      zapText: !byp ? '' : !byp.zapretInstalled ? 'Скачается при включении' : byp.zapret ? `Работает, zapret ${bc.zapretVersion || ''}`.trim() : byp.paused ? 'На паузе, пока включён туннель' : bypOn && bc.zapret ? 'Не запущен' : 'Выключено', tgText: !byp ? '' : !byp.tgInstalled ? 'Скачается при включении' : byp.tg ? `Работает, TG WS Proxy ${bc.tgVersion || ''}`.trim() : bypOn && bc.tg ? 'Не запущен' : 'Выключено',
+      strategies: (byp?.strategies?.length ? byp.strategies : [bc.strategy || '']).map((id) => ({ id, name: byp?.strategies?.length ? id.replace(/\.bat$/i, '') : 'после установки' })), strategy: bc.strategy || '', noStrategy: !byp?.strategies?.length || !!byp.busy || !!byp.service, setStrategy: (e) => bypassCall(() => api.bypassStrategy(e.target.value), 'Стратегия применена'),
+      copyBtn: S.copied ? 'Скопировано' : 'Скопировать', copy: async () => { try { await navigator.clipboard.writeText('127.0.0.1:1443'); set({ copied: true }); setTimeout(() => set({ copied: false }), 1600); } catch { toast('Не удалось скопировать: 127.0.0.1, порт 1443'); } },
+      bypUpdate: async () => { const r = await bypassCall(() => api.bypassUpdate()); if (r) { const x = r.updates || {}; toast(x.zapret || x.tg ? `Обновлено: ${[x.zapret && `zapret ${x.zapret}`, x.tg && `TG WS Proxy ${x.tg}`].filter(Boolean).join(', ')}` : 'Обновлений нет'); } }, bypTests: () => bypassCall(() => api.bypassTests()), bypDefender: () => bypassCall(() => api.bypassDefender(), 'Папка добавлена в исключения Защитника'), bypFolder: () => bypassCall(() => api.bypassFolder()),
+      // настройки
+      opt, flip, modes: [['full', 'Прокси и обход', 'Весь интернет идёт через прокси, ваш IP скрыт'], ['bypass', 'Только обход', 'Без прокси. Открываются Discord, YouTube и Telegram']].map(([id, name, hint]) => ({ name, hint, on: (set0.mode || 'full') === id, dot: dot((set0.mode || 'full') === id), pick: () => { if (set0.mode !== id) prefs({ mode: id }); } })),
+      proxyText: set0.host || 'Не настроен', openProxy: page('proxy'), openLog: page('log'), sizes: [['m', 'Средний'], ['s', 'Малый'], ['mini', 'Полоска']].map(([id, name]) => ({ name, on: (set0.widgetSize || 'm') === id, pick: () => prefs({ widgetSize: id }) })),
+      dns: S.dns ?? set0.dnsServer ?? '1.1.1.1', setDns: (e) => set({ dns: e.target.value }), saveDns: () => { if (S.dns === null || S.dns === set0.dnsServer) return; if (/^\d{1,3}(\.\d{1,3}){3}$/.test(S.dns.trim())) prefs({ dnsServer: S.dns.trim() }, true); else { toast('Нужен IP-адрес, например 1.1.1.1'); set({ dns: null }); } },
+      version: u.version || '', updText: upd[0], updBtn: upd[1], updBusy: ['checking', 'downloading'].includes(u.state), update: () => (u.state === 'available' ? api.updateDownload() : u.state === 'ready' ? api.updateInstall() : api.updateCheck()),
+      protos: [['socks5', 'SOCKS5', 'Работают звонки и игры, если прокси пропускает UDP'], ['https', 'HTTPS', 'Канал до прокси зашифрован, звонки не работают'], ['http', 'HTTP', 'Без шифрования, звонки не работают']].map(([id, name, hint]) => ({ name, hint, on: f.proto === id, dot: dot(f.proto === id), pick: () => set({ form: { ...S.form, proto: id }, saved: false }) })),
+      host: f.host, port: f.port, user: f.user, pass: S.form.pass || '', portBad, setHost: edit('host'), setPort: edit('port'), setUser: edit('user'), setPass: edit('pass'), passHint: set0.hasPassword ? 'сохранён' : '', passType: S.pass ? 'text' : 'password', passBtn: S.pass ? 'Скрыть' : 'Показать', showPass: () => set({ pass: !S.pass }),
+      formText: S.done ? 'Сохранено' : S.saved ? '' : hostBad ? 'Укажите адрес прокси' : portBad ? 'Порт должен быть числом от 1 до 65535' : S.tunnel === 'on' ? 'Новый прокси заработает после повторного подключения' : '', formColor: S.done ? green : hostBad || portBad ? amber : soft, cantSave: S.saved || portBad || hostBad, save: saveProxy,
+      logText: sub === 'log' ? S.log.join('\n') || 'Пока пусто' : '', emergency: () => api.openEmergency(),
+    };
+    document.body.classList.toggle('is-full', full);
+    const logEl = $('log'), stick = !logEl || logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 40;
+    render(scope);
+    if (sub === 'log' && stick) { const l = $('log'); l.scrollTop = l.scrollHeight; }
+    if (!globe) globe = new Globe($('globe'));
+    globe.apps = S.programs.filter((p) => !p.direct).map((p) => p.name); globe.zooms = full ? [300, 900] : [190, 560]; globe.state.ping = sp && !S.spRun ? sp[2] : 0;
+    const box = full ? { near: 520, far: 330, top: 96, lo: 84, min: 116, hi: innerHeight - 340, mid: 330 } : up ? { near: 188, far: 118, top: 40, lo: 44, min: 62, hi: 150, mid: 104 } : { near: 318, far: 205, top: 58, lo: 50, min: 80, hi: 318, mid: 200 };
+    globe.updateView({ st: only ? 'off' : st, ai: place.ai, bi: place.bi, city: place.city, p: off || only ? 0 : bad ? 0.56 : conn ? [0.3, 0.64, 0.9][step] : 1, box, lit, tilt: full ? 15 : up ? 24 : 18, up, full, planet, busy: S.spRun });
+    if (changed) { if (!planet) globe.jump(); globe.resize(); }
   }
-  p.className = `power ${cls}`;
-  p.disabled = current === 'connecting';
-  $('stateText').textContent = title;
-  refreshSub();
 
-  // плитка «Защита» и значок на вкладке
-  const pv = $('protValue');
-  const res = lastStatus.leakResults || [];
-  const { total, bad } = tally(res);
-  if (current !== 'on') { pv.textContent = current === 'off' ? 'Выключена' : 'Сеть заблокирована'; pv.className = 'tvalue' + (current === 'off' ? '' : ' warn'); }
-  else if (!h || h.pending || !res.length) { pv.textContent = 'Проверка…'; pv.className = 'tvalue'; }
-  else if (!bad) { pv.textContent = `✔ ${total} из ${total}`; pv.className = 'tvalue ok'; }
-  else { pv.textContent = `✖ ${bad} ${plural(bad, 'проблема', 'проблемы', 'проблем')}`; pv.className = 'tvalue bad'; }
-  $('checkBadge').classList.toggle('hidden', !(current === 'on' && h && !h.ok && !h.pending && h.problems.length));
-
-  // баннеры: ошибка подключения и короткая сводка проблем
-  const b = $('banner');
-  if (lastStatus.lastError) { b.textContent = lastStatus.lastError; b.classList.remove('hidden'); } else b.classList.add('hidden');
-  const hb = $('healthBanner');
-  if (current === 'on' && h && !h.pending && !h.ok && h.problems.length) {
-    hb.className = 'banner';
-    hb.textContent = `${h.problems.length} ${plural(h.problems.length, 'проблема', 'проблемы', 'проблем')} с защитой. Приложения «Только через S Tunnel» отключены от интернета.`;
-    const more = document.createElement('button'); more.className = 'link'; more.textContent = 'Подробнее';
-    more.onclick = () => showTab('check');
-    hb.append(' ', more);
-  } else hb.className = 'banner hidden';
-}
-
-// Пункты проверки: все проверки обхода туннеля (по каждому адаптеру) считаются одним пунктом
-function tally(res) {
-  const bypass = res.filter((r) => r.key === 'bypass');
-  const rest = res.filter((r) => r.key !== 'bypass');
-  const total = rest.length + (bypass.length ? 1 : 0);
-  const bad = rest.filter((r) => !r.ok).length + (bypass.some((r) => !r.ok) ? 1 : 0);
-  return { total, bad };
-}
-
-// ---------- проверка ----------
-const KEY_ORDER = ['killswitch', 'ipv4', 'ipv6', 'dns', 'udp', 'bypass', 'oldconn', 'tz', 'guard', 'excl'];
-function checkRow(r) {
-  const li = document.createElement('li'); li.className = !r.ok ? 'fail' : (r.warn ? 'warn' : 'ok');
-  const ic = document.createElement('i'); ic.className = 'ic'; ic.textContent = !r.ok ? '✕' : (r.warn ? '!' : '✓');
-  const d = document.createElement('div');
-  const n = document.createElement('b'); n.textContent = r.name;
-  const t = document.createElement('span'); t.textContent = r.detail; t.title = r.detail;
-  d.append(n, t); li.append(ic, d);
-  return li;
-}
-function renderChecks() {
-  const ul = $('results'); ul.innerHTML = '';
-  const res = lastStatus.leakResults || [];
-  const at = lastStatus.leakCheckedAt;
-  if (current !== 'on' || !res.length) {
-    $('checkTitle').textContent = 'Проверка защиты';
-    $('checkedAt').textContent = current === 'on' ? 'Проверяю…' : 'Подключитесь, чтобы проверить';
-    return;
-  }
-  const bad = res.filter((r) => !r.ok);
-  const tl = tally(res);
-  $('checkTitle').textContent = tl.bad ? `Проблем: ${tl.bad}` : 'Всё в порядке';
-  $('checkedAt').textContent = `${tl.total - tl.bad} из ${tl.total} пройдено${at ? ' · ' + new Date(at).toLocaleTimeString() : ''}`;
-
-  const order = (r) => { const i = KEY_ORDER.indexOf(r.key); return i < 0 ? 99 : i; };
-  // проблемы — наверху, с подробностями
-  for (const r of [...bad].sort((a, b) => order(a) - order(b))) ul.append(checkRow(r));
-  // пройденные; проверки обхода по всем адаптерам — одной строкой
-  const good = res.filter((r) => r.ok);
-  const bypass = good.filter((r) => r.key === 'bypass');
-  const rest = good.filter((r) => r.key !== 'bypass').sort((a, b) => order(a) - order(b));
-  if (bad.length && good.length) { const g = document.createElement('li'); g.className = 'group'; g.textContent = 'Пройдено'; ul.append(g); }
-  for (const r of rest) {
-    ul.append(checkRow(r));
-    if (r.key === 'udp' && bypass.length) {
-      const ad = new Set(bypass.map((r) => r.name.replace(/^[^(]*\(/, '').replace(/(, IPv[46])?\)$/, '')));
-      ul.append(checkRow({ ok: true, name: 'Обход туннеля', detail: `заблокирован на всех сетевых адаптерах: ${[...ad].join(', ')}` }));
-    }
-  }
-  if (bypass.length && !rest.some((r) => r.key === 'udp')) {
-    ul.append(checkRow({ ok: true, name: 'Обход туннеля', detail: `заблокирован на всех адаптерах (${bypass.length})` }));
-  }
-}
-$('test').onclick = async () => {
-  if (current !== 'on') { toast('Сначала подключитесь'); return; }
-  $('test').disabled = true; $('test').textContent = 'Проверяю…';
-  try { await api.leakTest(); } finally { $('test').disabled = false; $('test').textContent = 'Проверить'; }
-};
-
-// ---------- скорость ----------
-let speedRunning = false;
-const fmt = (v) => (v == null ? '—' : v >= 100 ? Math.round(v) : v.toFixed(1));
-function setSpeed({ ping, download, upload, live }) {
-  $('spPing').textContent = ping == null ? '—' : ping;
-  $('spDown').textContent = fmt(download);
-  $('spUp').textContent = fmt(upload);
-  $('spDown').classList.toggle('live', live === 'download');
-  $('spUp').classList.toggle('live', live === 'upload');
-}
-api.onSpeed((p) => {
-  if (!speedRunning) return;
-  const step = { ping: 0, download: 1, upload: 2 }[p.phase];
-  $('spFill').style.width = `${((step + (p.progress || 0)) / 3) * 100}%`;
-  $('spNote').textContent = { ping: 'Измеряю пинг…', download: 'Измеряю загрузку…', upload: 'Измеряю отдачу…' }[p.phase];
-  setSpeed({
-    ping: p.ping,
-    download: p.phase === 'download' ? p.value : p.download,
-    upload: p.phase === 'upload' ? p.value : null,
-    live: p.phase,
+  // ---------- события ----------
+  addEventListener('resize', () => set({}));
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { if (S.planet) set({ planet: false }); else if (S.sub) set({ sub: '', form: {}, saved: true }); else if (S.full) api.win('full'); else if (S.tab !== 'home') set({ tab: 'home' }); return; }
+    if (S.planet && globe) globe.key(e);
   });
-});
-$('speedBtn').onclick = async () => {
-  if (speedRunning) { api.speedCancel(); return; }
-  speedRunning = true;
-  $('speedBtn').textContent = 'Отмена';
-  $('spBar').classList.remove('hidden'); $('spFill').style.width = '0';
-  setSpeed({});
-  $('spNote').textContent = 'Начинаю…';
-  try {
-    const r = await api.speedTest();
-    if (r.error) { $('spNote').textContent = r.error; setSpeed({}); return; }
-    setSpeed(r);
-    $('spNote').textContent = `${r.via === 'proxy' ? 'Через прокси' : 'Напрямую, без прокси'} · ${new Date(r.at).toLocaleTimeString()}`;
-  } catch (e) {
-    $('spNote').textContent = cleanErr(e);
-  } finally {
-    speedRunning = false;
-    $('speedBtn').textContent = 'Проверить';
-    $('spBar').classList.add('hidden');
+  const askIp = async () => { const i = await api.proxyInfo().catch(() => ({})); if (S.tunnel === 'on') set({ ip: i.ip || '' }); };
+  function takeState(d) {
+    const was = S.tunnel;
+    set({ tunnel: d.state, lastError: d.lastError || '', leaks: d.leakResults || [], checkedAt: d.leakCheckedAt || 0, left: false });
+    if (d.state === 'on') askIp(); else set({ ip: '', sp: null });
+    if (was !== d.state) loadApps();
   }
-};
+  api.onState(takeState);
+  api.onHealth((health) => { const was = S.health; set({ health }); if (health.ok) { askIp(); if (globe && was && was.ok) globe.pulse(); } });
+  api.onPhase((phase) => set({ phase })); api.onPlaces((places) => set({ places })); api.onPrograms((programs) => set({ programs })); api.onFull((full) => set({ full, planet: false, tab: full && S.tab === 'home' ? 'check' : S.tab }));
+  api.onBlocked((name) => { if (globe) globe.tryLeak(performance.now(), name); });
+  api.onBypass((byp) => set({ byp })); api.onUpdate((upd) => set({ upd: { ...upd } })); api.onSettings(takeSettings); api.onToast(toast);
+  api.onLog((line) => { S.log.push(line); if (S.log.length > 500) S.log.shift(); if (S.sub === 'log') set({}); });
+  api.onShowTab((tab) => set({ tab: ['apps', 'check', 'bypass', 'settings'].includes(tab) ? tab : 'home', sub: '' }));
+  api.onSpeed((p) => { if (S.spRun) set({ sp: [p.phase === 'download' ? p.value : p.download, p.phase === 'upload' ? p.value : 0, p.ping] }); });
+  setInterval(() => { if (!document.hidden && S.tab === 'check') set({}); }, 5000);
 
-// ---------- приложения ----------
-const GUARD_TEXT = {
-  Running: '', Ready: 'Фоновая защита запустится вместе с Windows',
-  Disabled: '⚠ Фоновая защита отключена в Планировщике заданий', missing: '⚠ Фоновая защита не установлена', unknown: '',
-};
-async function refreshGuard(apps) {
-  if (!apps.length) { $('guardState').textContent = ''; return; }
-  const st = await api.guardStatus().catch(() => ({ task: 'unknown', firewall: true }));
-  let text = GUARD_TEXT[st.task] ?? `Фоновая защита: ${st.task}`;
-  if (!st.firewall) text = '⚠ Брандмауэр Windows выключен — блокировка не действует';
-  $('guardState').textContent = text;
-}
-
-const LIST_UL = { guarded: 'apps', excluded: 'exclApps' };
-const EMPTY = { guarded: 'Пока пусто', excluded: 'Пока пусто — всё идёт через прокси' };
-function renderApps(apps, which = 'guarded') {
-  if (which === 'guarded') refreshGuard(apps);
-  const ul = $(LIST_UL[which]); ul.innerHTML = '';
-  if (!apps.length) {
-    const li = document.createElement('li'); li.className = 'empty'; li.textContent = EMPTY[which];
-    ul.append(li); return;
-  }
-  for (const a of apps) {
-    const li = document.createElement('li');
-    const info = document.createElement('div');
-    const n = document.createElement('b'); n.textContent = a.name;
-    const p = document.createElement('span');
-    if (a.type === 'pkg') p.textContent = a.missing ? 'не установлено' : 'приложение из Store';
-    else if (a.type === 'dir') p.textContent = 'всё приложение';
-    else p.textContent = 'один файл .exe';
-    if (which === 'guarded' && a.count != null && a.type !== 'exe') p.textContent += ` · ${a.count}${a.truncated ? '+' : ''} ${plural(a.count, 'программа', 'программы', 'программ')}`;
-    p.title = a.path; n.title = a.path;
-    info.append(n, p);
-    const rm = document.createElement('button'); rm.className = 'small link'; rm.textContent = 'Убрать';
-    rm.onclick = async () => renderApps((await api.appsRemove(which, a.path)).apps, which);
-    li.append(info, rm); ul.append(li);
-  }
-}
-function afterAdd(r, which) {
-  renderApps(r.apps, which);
-  if (r.errors && r.errors.length) toast(r.errors.join('; '));
-}
-
-let installed = [];
-const picked = new Set();
-function renderPicker() {
-  const f = $('pkSearch').value.trim().toLowerCase();
-  const ul = $('pkList'); ul.innerHTML = '';
-  const list = installed.filter((a) => !f || a.name.toLowerCase().includes(f) || a.path.toLowerCase().includes(f));
-  if (!list.length) {
-    const li = document.createElement('li'); li.className = 'empty';
-    li.textContent = installed.length ? 'Ничего не найдено' : 'Приложения не найдены — выберите папку вручную';
-    ul.append(li);
-  }
-  for (const a of list) {
-    const li = document.createElement('li');
-    const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = picked.has(a.path);
-    cb.onchange = () => { cb.checked ? picked.add(a.path) : picked.delete(a.path); updPickBtn(); };
-    const info = document.createElement('div');
-    const n = document.createElement('b'); n.textContent = a.name;
-    const p = document.createElement('span'); p.textContent = a.type === 'pkg' ? 'приложение из Store' : a.path; p.title = a.where || a.path;
-    info.append(n, p);
-    const label = document.createElement('label'); label.className = 'pickrow';
-    label.append(cb, info); li.append(label); ul.append(li);
-  }
-  updPickBtn();
-}
-function updPickBtn() {
-  $('pkAdd').textContent = picked.size ? `Добавить (${picked.size})` : 'Добавить';
-  $('pkAdd').disabled = !picked.size;
-}
-let pickerFor = 'guarded';
-async function openPicker(which) {
-  pickerFor = which;
-  $('pkTitle').textContent = which === 'guarded' ? 'Только через S Tunnel' : 'Исключения';
-  picked.clear(); $('pkSearch').value = '';
-  $('picker').classList.remove('hidden');
-  $('pkList').innerHTML = '<li class="empty">Загружаю список приложений…</li>';
-  try { installed = await api.appsInstalled(); } catch { installed = []; }
-  renderPicker();
-  $('pkSearch').focus();
-}
-const closePicker = () => $('picker').classList.add('hidden');
-$('appsAdd').onclick = () => openPicker('guarded');
-$('exclAdd').onclick = () => openPicker('excluded');
-$('pkClose').onclick = closePicker;
-$('picker').onclick = (e) => { if (e.target === $('picker')) closePicker(); };
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePicker(); });
-$('pkSearch').oninput = renderPicker;
-$('pkAdd').onclick = async () => {
-  const entries = installed.filter((a) => picked.has(a.path));
-  $('pkAdd').disabled = true; $('pkAdd').textContent = 'Добавляю…';
-  afterAdd(await api.appsAddEntries(pickerFor, entries), pickerFor);
-  closePicker();
-};
-$('pkFolder').onclick = async () => { const r = await api.appsAddFolder(pickerFor); afterAdd(r, pickerFor); if (!r.errors?.length) closePicker(); };
-$('pkExe').onclick = async () => { const r = await api.appsAddExe(pickerFor); afterAdd(r, pickerFor); if (!r.errors?.length) closePicker(); };
-
-// ---------- обновления ----------
-let upd = { state: 'idle' };
-function renderUpdate(u) {
-  upd = u;
-  $('appVersion').textContent = `Установлена версия ${u.version}`;
-  const btn = $('updBtn');
-  const map = {
-    idle: ['Проверяется автоматически', 'Проверить'],
-    checking: ['Проверяю…', null],
-    latest: ['Последняя версия', 'Проверить'],
-    available: [`Доступна версия ${u.available}`, 'Скачать'],
-    downloading: [`Скачиваю… ${u.percent || 0}%`, null],
-    ready: [`Версия ${u.available} готова к установке`, 'Установить'],
-    error: [u.error || 'Ошибка', 'Повторить'],
-  };
-  const [text, label] = map[u.state] || map.idle;
-  $('updText').textContent = text;
-  btn.classList.toggle('primary', ['available', 'ready'].includes(u.state));
-  if (label) { btn.textContent = label; btn.classList.remove('hidden'); } else btn.classList.add('hidden');
-  // готовое обновление заметно и на главной
-  document.querySelector('.tabs [data-tab="settings"]').classList.toggle('has-update', u.state === 'ready' || u.state === 'available');
-}
-$('updBtn').onclick = () => {
-  if (upd.state === 'available') api.updateDownload();
-  else if (upd.state === 'ready') api.updateInstall();
-  else api.updateCheck();
-};
-
-// ---------- журнал ----------
-function addLog(line) {
-  const el = $('log');
-  el.textContent += line + '\n';
-  if (el.textContent.length > 60000) el.textContent = el.textContent.slice(-50000);
-  el.scrollTop = el.scrollHeight;
-}
-$('emergency').onclick = () => api.openEmergency();
-
-// ---------- события ----------
-api.onState((st) => { lastStatus = st; current = st.state; renderHome(); renderChecks(); });
-api.onHealth((h) => { health = h; renderHome(); });
-api.onUpdate(renderUpdate);
-api.onLog(addLog);
-api.onToast(toast);
-api.onSettings((s) => fillSettings(s));
-api.onShowTab(showTab);
-
-api.init().then(async (d) => {
-  fillSettings(d.settings);
-  lastStatus = d.status; current = d.status.state;
-  health = await api.health().catch(() => null);
-  renderHome(); renderChecks();
-  d.log.forEach(addLog);
-  renderUpdate(d.update);
-  api.appsList('guarded').then((a) => renderApps(a, 'guarded'));
-  api.appsList('excluded').then((a) => renderApps(a, 'excluded'));
-  if (d.killSwitchLeft) {
-    lastStatus = { ...lastStatus, lastError: 'Kill switch остался включён после прошлого сбоя — интернет заблокирован. Нажмите кнопку, чтобы вернуть обычный интернет.' };
-    current = 'error';
-    renderHome();
-  }
-  if (!d.settings.host) showTab('settings');
-});
-
-// ---------- «Обход блокировок» (zapret + TG WS Proxy) ----------
-let byp = null;
-function renderBypass(st) {
-  if (!st) return;
-  byp = st;
-  const c = st.cfg || {};
-  const wantZ = c.enabled && c.zapret, wantT = c.enabled && c.tg;
-  const okZ = !wantZ || st.zapret || st.paused, okT = !wantT || st.tg;
-  // плитка
-  const dot = $('bypDot'), val = $('bypValue');
-  dot.className = 'dot proxyonly';
-  val.className = 'tvalue';
-  if (st.busy) { dot.classList.add('busy'); val.textContent = 'Работаю…'; }
-  else if (!c.enabled) { val.textContent = 'Выкл'; }
-  else if (okZ && okT) {
-    dot.classList.add('on'); val.classList.add('ok');
-    val.textContent = st.paused && !wantT ? 'Пауза' : (st.paused ? 'Вкл · TG' : 'Вкл');
-  } else { dot.classList.add('warn'); val.classList.add('warn'); val.textContent = 'Частично'; }
-
-  if (mode === 'bypass') {
-    val.className = 'tvalue';
-    val.textContent = (c.strategy || '—').replace(/\.bat$/i, '').replace(/^general\s*/i, '').replace(/^\((.*)\)$/, '$1') || 'general';
-    renderBypassHome();
-  }
-
-  // панель
-  if (document.activeElement !== $('bpEnabled')) $('bpEnabled').checked = !!c.enabled;
-  $('bpZapret').checked = !!c.zapret;
-  $('bpTg').checked = !!c.tg;
-  $('bpPause').checked = c.pauseWithTunnel !== false;
-  $('bpAuto').checked = c.autoUpdate !== false;
-  $('bpBusy').textContent = st.busy || '';
-  $('bpBusy').classList.toggle('hidden', !st.busy);
-  $('bpError').textContent = st.error || '';
-  $('bpError').classList.toggle('hidden', !st.error);
-  const dis = !!st.busy;
-  ['bpEnabled', 'bpZapret', 'bpTg', 'bpStrategy', 'bpUpdate'].forEach((id) => { $(id).disabled = dis; });
-
-  const zd = $('bpZDot'), td = $('bpTDot');
-  zd.className = 'dot' + (st.zapret ? ' on' : (wantZ && st.paused ? '' : (wantZ ? ' warn' : '')));
-  td.className = 'dot' + (st.tg ? ' on' : (wantT ? ' warn' : ''));
-  const zv = c.zapretVersion ? `zapret ${c.zapretVersion}` : 'zapret';
-  $('bpZInfo').textContent = !st.zapretInstalled ? `${zv} · скачается при включении`
-    : st.zapret ? `${zv} · работает${st.service ? ' (служба)' : ''}`
-    : st.paused ? `${zv} · пауза: трафик и так идёт через прокси` : `${zv} · выключен`;
-  const tv = c.tgVersion ? `TG WS Proxy ${c.tgVersion}` : 'TG WS Proxy';
-  $('bpTInfo').textContent = !st.tgInstalled ? `${tv} · скачается при включении`
-    : st.tg ? `${tv} · работает · 127.0.0.1:1443` : `${tv} · выключен`;
-
-  const sel = $('bpStrategy');
-  const list = st.strategies || [];
-  const key = list.join('|') + '#' + c.strategy;
-  if (sel.dataset.key !== key) {
-    sel.dataset.key = key;
-    sel.innerHTML = '';
-    if (!list.length) sel.append(new Option('после установки', ''));
-    for (const n of list) sel.append(new Option(n.replace(/\.bat$/i, ''), n, false, n === c.strategy));
-  }
-  sel.disabled = dis || !list.length || st.service;
-  sel.title = st.service ? 'zapret установлен службой — стратегия задаётся в service.bat' : '';
-}
-
-async function bypassCall(fn, okMsg) {
-  try { const r = await fn(); if (r && r.cfg) renderBypass(r); if (okMsg) toast(okMsg); }
-  catch (e) { toast(cleanErr(e)); api.bypassStatus().then(renderBypass).catch(() => {}); }
-}
-async function openBypass() {
-  $('bypass').classList.remove('hidden');
-  api.bypassStatus().then(renderBypass).catch(() => {});
-  $('bpLegacy').classList.toggle('hidden', !(await api.bypassLegacy().catch(() => false)));
-}
-const closeBypass = () => $('bypass').classList.add('hidden');
-$('tileByp').onclick = openBypass;
-$('tileZ').onclick = openBypass;
-$('tileT').onclick = openBypass;
-$('bpClose').onclick = closeBypass;
-$('bypass').onclick = (e) => { if (e.target === $('bypass')) closeBypass(); };
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeBypass(); });
-
-$('bpEnabled').onchange = (e) => bypassCall(() => api.bypassSet({ enabled: e.target.checked }));
-$('bpZapret').onchange = (e) => bypassCall(() => api.bypassSet({ zapret: e.target.checked }));
-$('bpTg').onchange = (e) => bypassCall(() => api.bypassSet({ tg: e.target.checked }));
-$('bpPause').onchange = (e) => bypassCall(() => api.bypassSet({ pauseWithTunnel: e.target.checked }));
-$('bpAuto').onchange = (e) => bypassCall(() => api.bypassSet({ autoUpdate: e.target.checked }));
-$('bpStrategy').onchange = (e) => { if (e.target.value) bypassCall(() => api.bypassStrategy(e.target.value), 'Стратегия применена'); };
-$('bpUpdate').onclick = () => bypassCall(async () => {
-  const r = await api.bypassUpdate();
-  const u = r.updates || {};
-  toast(u.zapret || u.tg ? `Обновлено: ${[u.zapret && `zapret ${u.zapret}`, u.tg && `TG WS Proxy ${u.tg}`].filter(Boolean).join(', ')}` : 'Обновлений нет');
-  return r;
-});
-$('bpTests').onclick = () => bypassCall(() => api.bypassTests());
-$('bpFolder').onclick = () => bypassCall(() => api.bypassFolder());
-$('bpDefender').onclick = () => bypassCall(() => api.bypassDefender(), 'Папка добавлена в исключения Защитника');
-$('bpLegacyOff').onclick = () => bypassCall(async () => { await api.bypassLegacyRemove(); $('bpLegacy').classList.add('hidden'); }, 'Автозапуск старой программы отключён');
-api.onBypass(renderBypass);
-api.bypassStatus().then(renderBypass).catch(() => {});
+  api.init().then(async (d) => {
+    S.log = d.log.slice();
+    set({ settings: d.settings, upd: { ...d.update }, places: d.places, programs: d.programs, phase: d.phase, full: d.full });
+    takeState(d.status); set({ left: d.killSwitchLeft });
+    set({ health: await api.health().catch(() => null) });
+    api.bypassStatus().then((byp) => set({ byp })).catch(() => {});
+    if (!d.settings.host && d.settings.mode !== 'bypass') set({ tab: 'settings', sub: 'proxy' });
+  });
+})();

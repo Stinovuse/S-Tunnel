@@ -76,6 +76,12 @@ assert.ok(!fe.route.rules.some((r) => r.action === 'resolve'), 'HTTP(S): UDP о�
 // по умолчанию в buildConfig — без FakeIP и gvisor (совместимость)
 assert.strictEqual(c.inbounds[0].stack, 'gvisor');
 assert.ok(!c.dns.rules && !c.experimental);
+// Список программ для главного экрана: только этот компьютер и только с паролем, на маршруты не влияет
+const ap = buildConfig({ ...base, protocol: 'socks5', port: 1080, fakeIp: true, cacheFile: 'C:\\ProgramData\\STunnel\\fakeip.db', stack: 'mixed', api: { port: 50123, secret: 'x'.repeat(48) } });
+assert.strictEqual(ap.experimental.clash_api.external_controller, '127.0.0.1:50123');
+assert.strictEqual(ap.experimental.clash_api.secret.length, 48);
+assert.deepStrictEqual(ap.route.rules, fk.route.rules);
+assert.deepStrictEqual(ap.outbounds, fk.outbounds);
 
 const i = process.argv.indexOf('--write');
 if (i > 0) {
@@ -84,5 +90,6 @@ if (i > 0) {
   fs.writeFileSync(process.argv[i + 1].replace(/\.json$/, '-excl.json'), JSON.stringify(ex, null, 2));
   fs.writeFileSync(process.argv[i + 1].replace(/\.json$/, '-fakeip.json'), JSON.stringify(fk, null, 2));
   fs.writeFileSync(process.argv[i + 1].replace(/\.json$/, '-fakeip-excl.json'), JSON.stringify(fe, null, 2));
+  fs.writeFileSync(process.argv[i + 1].replace(/\.json$/, '-api.json'), JSON.stringify(ap, null, 2));
 }
 console.log('config tests: OK');

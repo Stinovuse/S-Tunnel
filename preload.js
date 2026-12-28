@@ -40,5 +40,12 @@ contextBridge.exposeInMainWorld('stunnel', {
   bypassLegacy: () => ipcRenderer.invoke('bypass-legacy'),
   bypassLegacyRemove: () => ipcRenderer.invoke('bypass-legacy-remove'),
   onBypass: (cb) => ipcRenderer.on('bypass', (_e, d) => cb(d)),
+  win: (what) => ipcRenderer.invoke('win', what),
+  openMain: () => ipcRenderer.invoke('open-main'),
+  onFull: (cb) => ipcRenderer.on('full', (_e, d) => cb(d)),
+  onPhase: (cb) => ipcRenderer.on('phase', (_e, d) => cb(d)),
+  onPlaces: (cb) => ipcRenderer.on('places', (_e, d) => cb(d)),
+  onPrograms: (cb) => ipcRenderer.on('programs', (_e, d) => cb(d)),
+  onBlocked: (cb) => ipcRenderer.on('blocked', (_e, d) => cb(d)),
   onShowTab: (cb) => ipcRenderer.on('show-tab', (_e, d) => cb(d)),
 });

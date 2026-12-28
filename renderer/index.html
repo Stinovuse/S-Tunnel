@@ -2,226 +2,213 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:">
   <title>S Tunnel</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <main>
-    <!-- ГЛАВНАЯ -->
-    <section id="tab-home" class="tab active">
-      <div class="hero">
-        <button id="toggle" class="power off" title="Подключить / отключить">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v8" /><path d="M6.4 6.6a8 8 0 1 0 11.2 0" /></svg>
-        </button>
-        <div id="stateText" class="state">Отключено</div>
-        <div id="stateSub" class="sub">Нажмите, чтобы подключиться</div>
+<div id="root"></div>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<!-- Разметка окна. {{ имя }} — значение из app.js, x-if и x-for — условия и списки (см. view.js) -->
+<template id="view">
+<div class="s6 s7" data-style="--lit: {{ lit }}; position: relative; width: 100vw; height: 100vh; box-sizing: border-box; overflow: hidden; background: #0a1020; display: flex; flex-direction: column; font-family: Inter, 'Segoe UI', system-ui, sans-serif; color: #e7e9ef">
+
+    <div data-on-mousemove="move" data-on-mouseleave="leave" data-on-pointerdown="grab" data-style="position: absolute; inset: 0; overflow: hidden; cursor: {{ globeCursor }}; touch-action: none; background: {{ sky }}">
+      <canvas id="globe" role="img" aria-label="{{ globeLabel }}" data-style="position: absolute; left: 0; top: 0; width: 100%; height: 100%"></canvas>
+    </div>
+    <x-if data-if="canLook">
+      <button class="s6-look" data-on-click="openPlanet" aria-label="Осмотреть планету" title="Осмотреть планету" data-style="position: absolute; right: {{ lookR }}px; top: {{ lookT }}px; width: 40px; height: 40px; border: 0; border-radius: 50%; padding: 0; display: grid; place-items: center; background: rgba(10,16,32,.62); color: #dfe6ff"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"></circle><path d="M3.5 12h17M12 3.5c5 5 5 12 0 17M12 3.5c-5 5-5 12 0 17"></path></svg></button>
+    </x-if>
+    <x-if data-if="planet">
+      <div class="s6-page" data-style="position: absolute; left: 0; right: 0; top: 0; height: 72px; background: linear-gradient(rgba(10,16,32,.8), rgba(10,16,32,0)); pointer-events: none"></div>
+      <div data-style="position: absolute; right: {{ zoomR }}px; top: 56px; display: flex; flex-direction: column; gap: 6px">
+        <button class="s6-look" data-on-click="closer" aria-label="Приблизить" title="Приблизить" data-style="width: 40px; height: 40px; border: 0; border-radius: 50%; padding: 0; display: grid; place-items: center; background: rgba(10,16,32,.62); color: #dfe6ff"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"></path></svg></button>
+        <button class="s6-look" data-on-click="farther" aria-label="Отдалить" title="Отдалить" data-style="width: 40px; height: 40px; border: 0; border-radius: 50%; padding: 0; display: grid; place-items: center; background: rgba(10,16,32,.62); color: #dfe6ff"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3 8h10"></path></svg></button>
       </div>
-
-      <div id="banner" class="banner hidden"></div>
-      <div id="healthBanner" class="banner hidden"></div>
-
-      <div class="tiles">
-        <button id="tileZ" class="tile bponly" title="Discord и YouTube (zapret)">
-          <span class="tlabel">Discord, YouTube <i id="tzDot" class="dot"></i></span>
-          <span id="tzValue" class="tvalue">—</span>
-        </button>
-        <button id="tileT" class="tile bponly" title="Telegram (TG WS Proxy)">
-          <span class="tlabel">Telegram <i id="ttDot" class="dot"></i></span>
-          <span id="ttValue" class="tvalue">—</span>
-        </button>
-        <button id="tileProt" class="tile proxyonly">
-          <span class="tlabel">Защита</span>
-          <span id="protValue" class="tvalue">—</span>
-        </button>
-        <button id="tileProto" class="tile proxyonly">
-          <span class="tlabel">Протокол</span>
-          <span id="protoValue" class="tvalue">—</span>
-        </button>
-        <button id="tileByp" class="tile" title="Discord, YouTube и Telegram без прокси (zapret + TG WS Proxy)">
-          <span class="tlabel"><span class="proxyonly">Обход</span><span class="bponly">Стратегия</span> <i id="bypDot" class="dot proxyonly"></i></span>
-          <span id="bypValue" class="tvalue">Выкл</span>
-        </button>
+      <div class="s6-page" data-style="position: absolute; left: 0; right: 0; bottom: 0; padding: 48px 24px 16px; background: linear-gradient(rgba(10,16,32,0), rgba(10,16,32,.92) 58%); display: flex; align-items: center; justify-content: space-between; gap: 16px; pointer-events: none">
+        <span data-style="font-size: 14px; line-height: 20px; color: #b9c5e2">Крутите мышью, колесо приближает</span>
+        <button class="s6-btn" data-on-click="closePlanet" data-style="flex: none; height: 44px; padding: 0 20px; border: 0; border-radius: 10px; background: #2a3a69; font-size: 15px; font-weight: 600; pointer-events: auto">Готово</button>
       </div>
+    </x-if>
 
-      <div class="card">
-        <div class="row between">
-          <h2>Скорость</h2>
-          <button id="speedBtn" class="small">Проверить</button>
-        </div>
-        <div class="speed">
-          <div class="metric"><span class="mlabel">Загрузка</span><span id="spDown" class="mvalue">—</span><span class="munit">Мбит/с</span></div>
-          <div class="metric"><span class="mlabel">Отдача</span><span id="spUp" class="mvalue">—</span><span class="munit">Мбит/с</span></div>
-          <div class="metric"><span class="mlabel">Пинг</span><span id="spPing" class="mvalue">—</span><span class="munit">мс</span></div>
-        </div>
-        <div id="spBar" class="bar hidden"><div id="spFill"></div></div>
-        <div id="spNote" class="note"></div>
+    <x-if data-if="small">
+    <div class="s7-hud" data-style="position: absolute; left: 0; top: 462px; width: 460px; height: 92px; pointer-events: none; opacity: {{ hudO }}; visibility: {{ hudV }}; transform: translateY({{ hudY }}px)">
+      <div class="s7-title" aria-live="polite" data-style="position: absolute; left: 24px; top: 0; width: 296px; height: 92px; display: flex; flex-direction: column; justify-content: center; transform-origin: left center; transform: scale({{ titleK }})"><div class="{{ swap }}"><div data-style="font-size: 32px; line-height: 38px; font-weight: 600; letter-spacing: -.022em; white-space: nowrap">{{ stateTitle }}</div><div data-style="font-size: 15px; line-height: 21px; margin-top: 4px; color: #b9c5e2; opacity: {{ subO }}; transition: opacity .2s; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden" title="{{ stateSub }}">{{ stateSub }}</div></div></div>
+      <button class="s7-power" data-on-click="toggle" aria-label="{{ powerLabel }}" title="{{ powerLabel }}" data-style="position: absolute; right: 18px; top: 46px; margin-top: -54px; min-height: 108px; display: grid; align-items: center; pointer-events: auto; transform-origin: right center; transform: scale({{ powerK }})"><svg width="108" height="108" viewBox="0 0 120 120" fill="none" aria-hidden="true" data-style="display: block; overflow: visible"><path class="pw-bed" d="M51.8 5.7Q60.0 1.0 68.2 5.7L102.9 25.8Q111.1 30.5 111.1 39.9L111.1 80.1Q111.1 89.5 102.9 94.2L68.2 114.3Q60.0 119.0 51.8 114.3L17.1 94.2Q8.9 89.5 8.9 80.1L8.9 39.9Q8.9 30.5 17.1 25.8Z"></path><g class="pw-seg {{ c0 }}" data-style="--x: -3.5px; --y: 6.1px"><path class="pw-top" d="M61.9 7.7Q61.9 6.1 67.2 9.1L100.5 28.4Q105.7 31.4 104.4 32.2L95.8 37.1Q94.5 37.9 90.6 35.6L65.8 21.4Q61.9 19.1 61.9 17.5Z"></path></g><g class="pw-seg {{ c1 }}" data-style="--x: -7.0px; --y: -0.0px"><path class="pw-top" d="M106.3 35.5Q107.6 34.7 107.6 40.8L107.6 79.2Q107.6 85.3 106.3 84.5L97.7 79.6Q96.4 78.8 96.4 74.3L96.4 45.7Q96.4 41.2 97.7 40.4Z"></path></g><g class="pw-seg {{ c2 }}" data-style="--x: -3.5px; --y: -6.1px"><path class="pw-top" d="M104.4 87.8Q105.7 88.6 100.5 91.6L67.2 110.9Q61.9 113.9 61.9 112.3L61.9 102.5Q61.9 100.9 65.8 98.6L90.6 84.4Q94.5 82.1 95.8 82.9Z"></path></g><g class="pw-seg {{ c3 }}" data-style="--x: 3.5px; --y: -6.1px"><path class="pw-top" d="M58.1 112.3Q58.1 113.9 52.8 110.9L19.5 91.6Q14.3 88.6 15.6 87.8L24.2 82.9Q25.5 82.1 29.4 84.4L54.2 98.6Q58.1 100.9 58.1 102.5Z"></path></g><g class="pw-seg {{ c4 }}" data-style="--x: 7.0px; --y: -0.0px"><path class="pw-top" d="M13.7 84.5Q12.4 85.3 12.4 79.2L12.4 40.8Q12.4 34.7 13.7 35.5L22.3 40.4Q23.6 41.2 23.6 45.7L23.6 74.3Q23.6 78.8 22.3 79.6Z"></path></g><g class="pw-seg {{ c5 }}" data-style="--x: 3.5px; --y: 6.1px"><path class="pw-top" d="M15.6 32.2Q14.3 31.4 19.5 28.4L52.8 9.1Q58.1 6.1 58.1 7.7L58.1 17.5Q58.1 19.1 54.2 21.4L29.4 35.6Q25.5 37.9 24.2 37.1Z"></path></g><path class="pw-side" d="M55.4 32.6Q60.0 30.0 64.6 32.6L84.0 43.9Q88.6 46.5 88.6 51.8L88.6 74.2Q88.6 79.5 84.0 82.1L64.6 93.4Q60.0 96.0 55.4 93.4L36.0 82.1Q31.4 79.5 31.4 74.2L31.4 51.8Q31.4 46.5 36.0 43.9Z"></path><g class="pw-cap"><path class="pw-top" d="M55.4 27.6Q60.0 25.0 64.6 27.6L84.0 38.9Q88.6 41.5 88.6 46.8L88.6 69.2Q88.6 74.5 84.0 77.1L64.6 88.4Q60.0 91.0 55.4 88.4L36.0 77.1Q31.4 74.5 31.4 69.2L31.4 46.8Q31.4 41.5 36.0 38.9Z"></path><path class="pw-lip" d="M55.6 28.6Q60.0 26.0 64.4 28.6L83.3 39.4Q87.7 42.0 87.7 47.1L87.7 68.9Q87.7 74.0 83.3 76.6L64.4 87.4Q60.0 90.0 55.6 87.4L36.7 76.6Q32.3 74.0 32.3 68.9L32.3 47.1Q32.3 42.0 36.7 39.4Z"></path><g transform="translate(45.6 43.6) scale(1.2)" fill="none" stroke="#fff" stroke-width="2.3" stroke-linecap="round"><path d="M12 3v8"></path><path d="M6.3 7.2a8 8 0 1 0 11.4 0"></path></g></g></svg></button>
+    </div>
+
+    <div class="s7-low" data-style="position: absolute; left: 24px; right: 22px; top: 584px; height: 36px; display: flex; align-items: center; justify-content: space-between; gap: 12px; opacity: {{ lowO }}; visibility: {{ lowV }}">
+      <div data-style="display: flex; align-items: center; gap: 10px; min-width: 0; white-space: nowrap; font-size: 17px; font-weight: 600">
+        <x-if data-if="netLive"><span data-style="display: flex; align-items: center; gap: 4px"><span data-style="color: var(--lit); display: flex"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v13M6.5 12.5L12 18l5.5-5.5"></path></svg></span>{{ down }}</span><span data-style="display: flex; align-items: center; gap: 4px"><span data-style="color: var(--lit); display: flex"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V6M6.5 11.5L12 6l5.5 5.5"></path></svg></span>{{ up }}</span><span data-style="font-size: 14px; font-weight: 400; color: #b9c5e2">{{ netTail }}</span></x-if>
+        <x-if data-if="netIdle"><span data-style="font-size: 15px; font-weight: 400; color: #b9c5e2">{{ netIdleText }}</span></x-if>
       </div>
-    </section>
+      <x-if data-if="hasLow"><button class="s6-btn" data-on-click="lowAct">{{ lowBtn }}</button></x-if>
+    </div>
 
-    <!-- ПРИЛОЖЕНИЯ -->
-    <section id="tab-apps" class="tab">
-      <div class="card">
-        <div class="row between">
-          <div><h2>Только через S Tunnel</h2><div class="note">Без туннеля нет интернета, при запуске закрываются</div></div>
-          <button id="appsAdd" class="small">+ Добавить</button>
+    </x-if>
+    <x-if data-if="full">
+    <div class="s7-hud" data-style="position: absolute; left: 0; top: 0; width: calc(100% - 440px); height: 100%; pointer-events: none; opacity: {{ hudO }}; visibility: {{ hudV }}; transform: translateY({{ hudY }}px)">
+      <div data-style="position: absolute; left: 52px; bottom: 132px; height: 164px; display: flex; align-items: center; gap: 30px"><button class="s7-power" data-on-click="toggle" aria-label="{{ powerLabel }}" title="{{ powerLabel }}" data-style="pointer-events: auto"><svg width="164" height="164" viewBox="0 0 120 120" fill="none" aria-hidden="true" data-style="display: block; overflow: visible"><path class="pw-bed" d="M51.8 5.7Q60.0 1.0 68.2 5.7L102.9 25.8Q111.1 30.5 111.1 39.9L111.1 80.1Q111.1 89.5 102.9 94.2L68.2 114.3Q60.0 119.0 51.8 114.3L17.1 94.2Q8.9 89.5 8.9 80.1L8.9 39.9Q8.9 30.5 17.1 25.8Z"></path><g class="pw-seg {{ c0 }}" data-style="--x: -3.5px; --y: 6.1px"><path class="pw-top" d="M61.9 7.7Q61.9 6.1 67.2 9.1L100.5 28.4Q105.7 31.4 104.4 32.2L95.8 37.1Q94.5 37.9 90.6 35.6L65.8 21.4Q61.9 19.1 61.9 17.5Z"></path></g><g class="pw-seg {{ c1 }}" data-style="--x: -7.0px; --y: -0.0px"><path class="pw-top" d="M106.3 35.5Q107.6 34.7 107.6 40.8L107.6 79.2Q107.6 85.3 106.3 84.5L97.7 79.6Q96.4 78.8 96.4 74.3L96.4 45.7Q96.4 41.2 97.7 40.4Z"></path></g><g class="pw-seg {{ c2 }}" data-style="--x: -3.5px; --y: -6.1px"><path class="pw-top" d="M104.4 87.8Q105.7 88.6 100.5 91.6L67.2 110.9Q61.9 113.9 61.9 112.3L61.9 102.5Q61.9 100.9 65.8 98.6L90.6 84.4Q94.5 82.1 95.8 82.9Z"></path></g><g class="pw-seg {{ c3 }}" data-style="--x: 3.5px; --y: -6.1px"><path class="pw-top" d="M58.1 112.3Q58.1 113.9 52.8 110.9L19.5 91.6Q14.3 88.6 15.6 87.8L24.2 82.9Q25.5 82.1 29.4 84.4L54.2 98.6Q58.1 100.9 58.1 102.5Z"></path></g><g class="pw-seg {{ c4 }}" data-style="--x: 7.0px; --y: -0.0px"><path class="pw-top" d="M13.7 84.5Q12.4 85.3 12.4 79.2L12.4 40.8Q12.4 34.7 13.7 35.5L22.3 40.4Q23.6 41.2 23.6 45.7L23.6 74.3Q23.6 78.8 22.3 79.6Z"></path></g><g class="pw-seg {{ c5 }}" data-style="--x: 3.5px; --y: 6.1px"><path class="pw-top" d="M15.6 32.2Q14.3 31.4 19.5 28.4L52.8 9.1Q58.1 6.1 58.1 7.7L58.1 17.5Q58.1 19.1 54.2 21.4L29.4 35.6Q25.5 37.9 24.2 37.1Z"></path></g><path class="pw-side" d="M55.4 32.6Q60.0 30.0 64.6 32.6L84.0 43.9Q88.6 46.5 88.6 51.8L88.6 74.2Q88.6 79.5 84.0 82.1L64.6 93.4Q60.0 96.0 55.4 93.4L36.0 82.1Q31.4 79.5 31.4 74.2L31.4 51.8Q31.4 46.5 36.0 43.9Z"></path><g class="pw-cap"><path class="pw-top" d="M55.4 27.6Q60.0 25.0 64.6 27.6L84.0 38.9Q88.6 41.5 88.6 46.8L88.6 69.2Q88.6 74.5 84.0 77.1L64.6 88.4Q60.0 91.0 55.4 88.4L36.0 77.1Q31.4 74.5 31.4 69.2L31.4 46.8Q31.4 41.5 36.0 38.9Z"></path><path class="pw-lip" d="M55.6 28.6Q60.0 26.0 64.4 28.6L83.3 39.4Q87.7 42.0 87.7 47.1L87.7 68.9Q87.7 74.0 83.3 76.6L64.4 87.4Q60.0 90.0 55.6 87.4L36.7 76.6Q32.3 74.0 32.3 68.9L32.3 47.1Q32.3 42.0 36.7 39.4Z"></path><g transform="translate(45.6 43.6) scale(1.2)" fill="none" stroke="#fff" stroke-width="2.3" stroke-linecap="round"><path d="M12 3v8"></path><path d="M6.3 7.2a8 8 0 1 0 11.4 0"></path></g></g></svg></button>
+      <div aria-live="polite" data-style="width: 640px"><div class="{{ swap }}"><div data-style="font-size: 56px; line-height: 62px; font-weight: 600; letter-spacing: -.028em">{{ stateTitle }}</div><div data-style="font-size: 19px; line-height: 27px; margin-top: 6px; color: #b9c5e2; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden" title="{{ stateSub }}">{{ stateSub }}</div></div></div></div>
+      <div data-style="position: absolute; left: 60px; right: 60px; bottom: 60px; height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 16px">
+        <div data-style="display: flex; align-items: center; gap: 18px; font-size: 26px; font-weight: 600; white-space: nowrap">
+          <x-if data-if="netLive"><span data-style="display: flex; align-items: center; gap: 6px"><span data-style="color: var(--lit); display: flex"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v13M6.5 12.5L12 18l5.5-5.5"></path></svg></span>{{ down }}</span><span data-style="display: flex; align-items: center; gap: 6px"><span data-style="color: var(--lit); display: flex"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V6M6.5 11.5L12 6l5.5 5.5"></path></svg></span>{{ up }}</span><span data-style="font-size: 17px; font-weight: 400; color: #b9c5e2">{{ netTail }}</span></x-if>
+          <x-if data-if="netIdle"><span data-style="font-size: 17px; font-weight: 400; color: #b9c5e2">{{ netIdleText }}</span></x-if>
         </div>
-        <div id="guardState" class="note"></div>
-        <ul id="apps" class="list"></ul>
-      </div>
-      <div class="card">
-        <div class="row between">
-          <div><h2>Исключения</h2><div class="note">Идут напрямую, мимо прокси, с вашим IP</div></div>
-          <button id="exclAdd" class="small">+ Добавить</button>
-        </div>
-        <ul id="exclApps" class="list"></ul>
-      </div>
-    </section>
-
-    <!-- ПРОВЕРКА -->
-    <section id="tab-check" class="tab">
-      <div class="card">
-        <div class="row between">
-          <div><h2 id="checkTitle">Проверка защиты</h2><div id="checkedAt" class="note">Подключитесь, чтобы проверить</div></div>
-          <button id="test" class="small">Проверить</button>
-        </div>
-        <ul id="results" class="list checks"></ul>
-      </div>
-    </section>
-
-    <!-- НАСТРОЙКИ -->
-    <section id="tab-settings" class="tab">
-      <div class="card">
-        <h2>Режим работы</h2>
-        <div class="seg" role="radiogroup">
-          <button id="modeFull" data-mode="full" role="radio">Прокси + обход</button>
-          <button id="modeBypass" data-mode="bypass" role="radio">Только обход</button>
-        </div>
-        <div id="modeHint" class="note"></div>
-        <label class="switch"><input id="autostart" type="checkbox"><span>Запуск вместе с Windows</span></label>
-        <label class="switch proxyonly"><input id="autoConnect" type="checkbox"><span>Сразу подключать прокси</span></label>
-        <div id="autostartHint" class="note"></div>
-      </div>
-
-      <div class="card proxyonly">
-        <h2>Прокси</h2>
-        <label>Протокол
-          <select id="protocol">
-            <option value="socks5">SOCKS5 — с UDP (звонки, игры)</option>
-            <option value="https">HTTPS — зашифрованный канал, без UDP</option>
-            <option value="http">HTTP — без шифрования и UDP</option>
-          </select>
-        </label>
-        <div id="protoHint" class="note"></div>
-        <div class="row">
-          <label class="grow">Адрес<input id="host" placeholder="proxy.example.com или 1.2.3.4"></label>
-          <label class="port">Порт<input id="port" type="number" min="1" max="65535"></label>
-        </div>
-        <div class="row">
-          <label class="grow">Логин<input id="username" autocomplete="off"></label>
-          <label class="grow">Пароль<input id="password" type="password" autocomplete="off"></label>
-        </div>
-        <button id="save" class="primary wide">Сохранить</button>
-      </div>
-
-      <div class="card proxyonly">
-        <h2>Параметры</h2>
-        <label class="switch"><input id="syncTimezone" type="checkbox"><span>Часовой пояс как у прокси</span></label>
-        <label class="switch"><input id="hideLocation" type="checkbox"><span>Скрывать местоположение</span></label>
-        <div class="note">Пока туннель включён, Windows и программы не видят GPS и Wi-Fi сети вокруг — по ним город определяется без IP.</div>
-        <label class="switch"><input id="allowLan" type="checkbox"><span>Локальная сеть мимо прокси (принтеры, NAS)</span></label>
-        <label class="switch"><input id="fakeIp" type="checkbox"><span>Быстрый DNS (FakeIP)</span></label>
-        <div class="note">Сайты открываются без ожидания DNS: адрес по имени сайта находит прокси.</div>
-        <label class="switch"><input id="fastStack" type="checkbox"><span>Быстрый сетевой стек (mixed)</span></label>
-        <div class="note">TCP обрабатывает сетевой стек Windows — меньше нагрузка на процессор. Если не заработает, S Tunnel сам вернёт совместимый.</div>
-        <details>
-          <summary>DNS-сервер</summary>
-          <label>DNS-over-HTTPS (IP, запросы идут через прокси)<input id="dnsServer" placeholder="1.1.1.1"></label>
-        </details>
-      </div>
-
-      <div class="card">
-        <div class="row between">
-          <div><h2>Обновления</h2><div id="updText" class="note">Проверяется автоматически</div></div>
-          <button id="updBtn" class="small">Проверить</button>
-        </div>
-        <div id="appVersion" class="note"></div>
-      </div>
-
-      <details class="card">
-        <summary>Журнал и восстановление</summary>
-        <pre id="log"></pre>
-        <button id="emergency" class="small link">Открыть аварийный скрипт восстановления интернета</button>
-      </details>
-    </section>
-  </main>
-
-  <nav class="tabs">
-    <button data-tab="home" class="active"><svg viewBox="0 0 24 24"><path d="M12 3v8" /><path d="M6.4 6.6a8 8 0 1 0 11.2 0" /></svg>Главная</button>
-    <button data-tab="apps" class="proxyonly"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5" /><rect x="13" y="4" width="7" height="7" rx="1.5" /><rect x="4" y="13" width="7" height="7" rx="1.5" /><rect x="13" y="13" width="7" height="7" rx="1.5" /></svg>Приложения</button>
-    <button data-tab="check" class="proxyonly"><svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z" /><path d="M8.5 12l2.5 2.5 4.5-5" /></svg>Проверка<i id="checkBadge" class="badge hidden"></i></button>
-    <button data-tab="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1" /></svg>Настройки</button>
-  </nav>
-
-  <div id="picker" class="modal hidden">
-    <div class="sheet">
-      <div class="row between"><h2 id="pkTitle">Выберите приложения</h2><button id="pkClose" class="small link">Закрыть</button></div>
-      <input id="pkSearch" placeholder="Поиск: Telegram, Chrome, Discord…">
-      <ul id="pkList" class="list"><li class="empty">Загружаю список приложений…</li></ul>
-      <div class="row between pkfoot">
-        <div class="row">
-          <button id="pkFolder" class="small">Папка…</button>
-          <button id="pkExe" class="small">Файл .exe…</button>
-        </div>
-        <button id="pkAdd" class="primary small" disabled>Добавить</button>
+        <x-if data-if="hasLow"><button class="s6-btn" data-on-click="lowAct" data-style="height: 44px; padding: 0 20px; font-size: 16px; pointer-events: auto">{{ lowBtn }}</button></x-if>
       </div>
     </div>
-  </div>
 
-  <div id="bypass" class="modal hidden">
-    <div class="sheet">
-      <div class="row between"><h2>Обход блокировок</h2><button id="bpClose" class="small link">Закрыть</button></div>
-      <p class="hint">Discord, YouTube и Telegram без прокси — встроенные утилиты zapret и TG WS Proxy (Flowseal). S Tunnel сам их скачивает, запускает и обновляет.</p>
-      <label class="switch big"><span>Включить обход</span><input id="bpEnabled" type="checkbox"></label>
-      <div id="bpBusy" class="bpbusy hidden"></div>
-      <div id="bpError" class="bperr hidden"></div>
+    </x-if>
 
-      <div class="bpitem">
-        <div class="row between">
-          <div><div class="bpname"><i id="bpZDot" class="dot"></i>Discord и YouTube</div><div id="bpZInfo" class="bpinfo">zapret</div></div>
-          <label class="switch nomargin"><input id="bpZapret" type="checkbox"></label>
-        </div>
-        <div class="row between bpline">
-          <span class="bpinfo">Стратегия</span>
-          <select id="bpStrategy"></select>
-        </div>
+    <section class="s7-dock" aria-label="Разделы" data-style="position: absolute; {{ dockBox }}; box-sizing: border-box; display: flex; flex-direction: column; overflow: hidden; opacity: {{ dockO }}; visibility: {{ dockV }}; transform: translate({{ dockX }}px, {{ dockY }}px)">
+      <div data-style="flex: none; display: grid; grid-template-columns: repeat(4, 1fr)">
+        <button class="s7-tab" data-on-click="goApps" aria-expanded="{{ isTabApps }}" data-style="position: relative; height: 76px; border: 0; background: transparent; padding: 10px 0 0; font-size: 13px; line-height: 16px; display: flex; flex-direction: column; align-items: center; gap: 5px"><i data-style="width: 54px; height: 30px; border-radius: 15px; display: grid; place-items: center"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"></path></svg></i>Приложения</button>
+        <button class="s7-tab" data-on-click="goCheck" aria-expanded="{{ isTabCheck }}" data-style="position: relative; height: 76px; border: 0; background: transparent; padding: 10px 0 0; font-size: 13px; line-height: 16px; display: flex; flex-direction: column; align-items: center; gap: 5px"><i data-style="width: 54px; height: 30px; border-radius: 15px; display: grid; place-items: center"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6l8-3zM8.5 12l2.5 2.5 4.5-5"></path></svg></i>Защита<span aria-hidden="true" data-style="position: absolute; left: calc(50% + 14px); top: 12px; width: 9px; height: 9px; border-radius: 50%; background: {{ dotCheck }}"></span></button>
+        <button class="s7-tab" data-on-click="goBypass" aria-expanded="{{ isTabBypass }}" data-style="position: relative; height: 76px; border: 0; background: transparent; padding: 10px 0 0; font-size: 13px; line-height: 16px; display: flex; flex-direction: column; align-items: center; gap: 5px"><i data-style="width: 54px; height: 30px; border-radius: 15px; display: grid; place-items: center"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17h3c5 0 4-10 9-10h5M17 4l3 3-3 3M10 17h.1M14 17h.1M18 17h.1"></path></svg></i>Обход<span aria-hidden="true" data-style="position: absolute; left: calc(50% + 14px); top: 12px; width: 9px; height: 9px; border-radius: 50%; background: {{ dotBypass }}"></span></button>
+        <button class="s7-tab" data-on-click="goSettings" aria-expanded="{{ isTabSettings }}" data-style="position: relative; height: 76px; border: 0; background: transparent; padding: 10px 0 0; font-size: 13px; line-height: 16px; display: flex; flex-direction: column; align-items: center; gap: 5px"><i data-style="width: 54px; height: 30px; border-radius: 15px; display: grid; place-items: center"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h1M11 17h9M16 4.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM8 14.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z"></path></svg></i>Настройки</button>
       </div>
-
-      <div class="bpitem">
-        <div class="row between">
-          <div><div class="bpname"><i id="bpTDot" class="dot"></i>Telegram</div><div id="bpTInfo" class="bpinfo">TG WS Proxy</div></div>
-          <label class="switch nomargin"><input id="bpTg" type="checkbox"></label>
+      <x-if data-if="isApps"><div class="s6-page" data-style="flex: 1; min-height: 0; display: flex; flex-direction: column">
+    <div class="s6-scroll" data-style="flex: 1; min-height: 0; padding: 0 10px 24px 20px; scrollbar-gutter: stable">
+      <div data-style="display: flex; align-items: center; gap: 16px; margin: 0 2px 12px"><p data-style="margin: 0; flex: 1; font-size: 14px; line-height: 20px; color: #b3bfdd">{{ appsHint }}</p><button class="s6-btn" data-on-click="openPick"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>Добавить</button></div>
+      <x-if data-if="guardWarn"><p class="st-warn">{{ guardWarn }}</p></x-if>
+      <x-if data-if="noApps"><p data-style="margin: 20px 2px; font-size: 15px; line-height: 22px; color: #c6d1ee">Здесь появятся программы, которым вы зададите своё правило, и те, что сейчас работают через прокси.</p></x-if>
+      <div class="s6-sheet">
+      <x-for data-each="apps" data-as="a">
+        <div class="s6-line" data-style="{{ a.edge }}">
+          <button class="s6-row" data-on-click="a.toggle" aria-expanded="{{ a.open }}" data-style="min-height: 60px"><span class="s6-tile" aria-hidden="true">{{ a.letter }}</span><span class="s6-grow">{{ a.name }}<span class="s6-sub">{{ a.now }}</span></span><span data-style="font-size: 14px; color: {{ a.color }}">{{ a.rule }}</span><span data-style="color: #8f9dc0; display: flex; transform: rotate({{ a.turn }}deg); transition: transform .18s"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"></path></svg></span></button>
+          <x-if data-if="a.open">
+            <div class="s6-open s6-opts" role="radiogroup" aria-label="Правило для программы" data-style="padding: 0 8px 10px 48px">
+              <x-for data-each="a.rules" data-as="r"><button class="s6-row" role="radio" aria-checked="{{ r.on }}" data-on-click="r.pick" ><span class="{{ r.dot }}"></span><span class="s6-grow">{{ r.name }}<span class="s6-sub">{{ r.hint }}</span></span></button></x-for>
+              <x-if data-if="a.removable"><button class="s6-btn" data-on-click="a.remove" data-style="margin: 6px 0 0 12px">Убрать из списка</button></x-if>
+            </div>
+          </x-if>
         </div>
-        <div class="bpinfo bpline">В Telegram: Настройки → Продвинутые → Тип соединения → Прокси MTProto, 127.0.0.1, порт 1443, секрет — из окна TG WS Proxy.</div>
-      </div>
-
-      <label class="switch proxyonly"><span>Пауза zapret, пока включён туннель</span><input id="bpPause" type="checkbox"></label>
-      <label class="switch"><span>Обновлять автоматически</span><input id="bpAuto" type="checkbox"></label>
-      <div id="bpLegacy" class="bperr hidden">Найден автозапуск старой программы ZapretTgManager — два zapret одновременно мешают друг другу. <button id="bpLegacyOff" class="small">Отключить его</button></div>
-      <div class="row between pkfoot">
-        <div class="row">
-          <button id="bpUpdate" class="small">Обновить</button>
-          <button id="bpTests" class="small">Тесты стратегий</button>
-        </div>
-        <div class="row">
-          <button id="bpDefender" class="small" title="Добавить папку утилит в исключения Защитника Windows (WinDivert часто даёт ложное срабатывание)">Защитник…</button>
-          <button id="bpFolder" class="small">Папка</button>
-        </div>
+      </x-for>
       </div>
     </div>
-  </div>
+      </div></x-if>
+      <x-if data-if="isPick"><div class="s6-sheetin" data-style="flex: 1; min-height: 0; display: flex; flex-direction: column">
+    <div data-style="flex: none; display: flex; align-items: center; gap: 6px; padding: 0 20px 12px 14px"><button class="s6-icon" data-on-click="goBack" aria-label="Назад"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"></path></svg></button><h1 class="s6-h1 s6-grow">Добавить программы</h1></div>
+    <div data-style="flex: none; padding: 0 20px 12px"><input class="s6-in" data-value="query" data-on-input="search" placeholder="Найти программу" aria-label="Найти программу"></div>
+    <div class="s6-scroll" data-style="flex: 1; min-height: 0; padding: 0 10px 24px 20px; scrollbar-gutter: stable">
+      <div class="s6-sheet">
+        <x-for data-each="found" data-as="a"><label class="s6-row s6-line" data-style="{{ a.edge }}"><span class="s6-tile" aria-hidden="true">{{ a.letter }}</span><span class="s6-grow">{{ a.name }}<span class="s6-sub st-cut" title="{{ a.maker }}">{{ a.maker }}</span></span><input class="s6-ck" type="checkbox" data-checked="a.on" data-on-change="a.flip"></label></x-for>
+      </div>
+      <x-if data-if="nothing"><p data-style="margin: 24px 2px; font-size: 15px; line-height: 22px; color: #c6d1ee">{{ nothingText }}</p></x-if>
+    </div>
+    <div data-style="flex: none; display: flex; gap: 8px; padding: 12px 20px; border-top: 1px solid #1b2748"><button class="s6-btn" data-on-click="pickFolder" data-style="height: 44px">Папка</button><button class="s6-btn" data-on-click="pickExe" data-style="height: 44px">Файл .exe</button><button class="s6-btn s6-main s6-grow" data-on-click="addPicked" data-disabled="noPicked" data-style="height: 44px; flex: 1">{{ addText }}</button></div>
+      </div></x-if>
+      <x-if data-if="isCheck"><div class="s6-page" data-style="flex: 1; min-height: 0; display: flex; flex-direction: column">
+    <div class="s6-scroll" data-style="flex: 1; min-height: 0; padding: 0 10px 24px 20px; scrollbar-gutter: stable">
+      <div data-style="display: flex; align-items: center; gap: 20px; padding: 0 0 6px 2px">
+        <svg width="164" height="92" viewBox="0 0 164 92" role="img" aria-label="{{ sumTitle }}" data-style="flex: none; overflow: visible"><x-for data-each="comb" data-as="h"><path d="{{ h.d }}" data-style="fill: {{ h.fill }}; stroke: {{ h.line }}; stroke-width: 1.5; transition: fill .28s, stroke .28s"></path></x-for></svg>
+        <div class="s6-grow" aria-live="polite"><div data-style="font-size: 30px; line-height: 34px; font-weight: 600; letter-spacing: -.02em">{{ score }}</div><div data-style="font-size: 15px; line-height: 20px; margin-top: 2px">{{ sumTitle }}</div><div class="s6-sub">{{ sumWhen }}</div></div>
+      </div>
+      <button class="s6-btn" data-on-click="sumAct" data-disabled="sumBusy" data-style="width: calc(100% - 10px); height: 42px; margin: 10px 0 8px">{{ sumBtn }}</button>
+      <x-for data-each="flat" data-as="c"><div class="s6-line" data-style="{{ c.edge }}; display: flex; align-items: center; gap: 12px; min-height: 54px; margin-right: 10px; font-size: 15px; line-height: 20px"><span data-style="flex: none; width: 22px; display: flex; justify-content: center; color: {{ c.color }}"><svg class="{{ c.spin }}" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ c.icon }}"></path></svg></span><span class="s6-grow">{{ c.name }}<span class="s6-sub">{{ c.text }}</span></span></div></x-for>
+    </div>
+      </div></x-if>
+      <x-if data-if="isBypass"><div class="s6-page" data-style="flex: 1; min-height: 0; display: flex; flex-direction: column">
+    <div class="s6-scroll" data-style="flex: 1; min-height: 0; padding: 0 10px 24px 20px; scrollbar-gutter: stable">
+      <label data-style="display: flex; align-items: center; gap: 16px; margin: 0 14px 14px 2px; cursor: pointer"><span data-style="flex: 1; font-size: 14px; line-height: 20px; color: #b3bfdd"><span data-style="display: block; font-size: 17px; line-height: 23px; font-weight: 600; color: #f1f4ff">Обход блокировок</span>Открывает Discord, YouTube и Telegram без прокси</span><span class="s6-lev"><input class="s6-sw" type="checkbox" aria-label="Включить обход" data-checked="byp" data-on-change="flipBypass"><svg width="60" height="30" viewBox="0 0 60 30" fill="none" aria-hidden="true"><path class="lv-bed" d="M0.8 15.4Q0.0 14.0 0.8 12.6L7.2 1.4Q8.0 0.0 12.4 0.0L47.6 0.0Q52.0 0.0 52.8 1.4L59.2 12.6Q60.0 14.0 59.2 15.4L52.8 26.6Q52.0 28.0 47.6 28.0L12.4 28.0Q8.0 28.0 7.2 26.6Z"></path><path class="lv-tr" d="M3.1 15.2Q2.4 14.0 3.1 12.8L8.6 3.6Q9.3 2.4 13.5 2.4L46.5 2.4Q50.7 2.4 51.4 3.6L56.9 12.8Q57.6 14.0 56.9 15.2L51.4 24.4Q50.7 25.6 46.5 25.6L13.5 25.6Q9.3 25.6 8.6 24.4Z"></path><g class="lv-k"><path class="lv-s" d="M24.8 14.3Q25.6 15.6 24.8 16.9L21.6 22.6Q20.8 23.9 19.3 23.9L12.7 23.9Q11.2 23.9 10.4 22.6L7.2 16.9Q6.4 15.6 7.2 14.3L10.4 8.6Q11.2 7.3 12.7 7.3L19.3 7.3Q20.8 7.3 21.6 8.6Z"></path><path class="lv-t" d="M24.8 12.1Q25.6 13.4 24.8 14.7L21.6 20.4Q20.8 21.7 19.3 21.7L12.7 21.7Q11.2 21.7 10.4 20.4L7.2 14.7Q6.4 13.4 7.2 12.1L10.4 6.4Q11.2 5.1 12.7 5.1L19.3 5.1Q20.8 5.1 21.6 6.4Z"></path></g></svg></span></label>
+      <x-if data-if="bypBusy"><p class="st-note" role="status">{{ bypBusy }}</p></x-if>
+      <x-if data-if="bypError"><p class="st-warn">{{ bypError }}</p></x-if>
+      <x-if data-if="legacy"><div class="st-warn">Найден автозапуск старой программы ZapretTgManager. Два zapret мешают друг другу.<button class="s6-btn" data-on-click="legacyOff" data-style="margin-top: 10px">Отключить его</button></div></x-if>
+      <div data-style="opacity: {{ bypO }}; transition: opacity .16s">
+      <div class="s6-sheet">
+        <label class="s6-row"><span class="s6-grow">Discord и YouTube<span class="s6-sub">{{ zapText }}</span></span><span class="s6-lev"><input class="s6-sw" type="checkbox" data-checked="opt.zap" data-on-change="flip.zap"><svg width="60" height="30" viewBox="0 0 60 30" fill="none" aria-hidden="true"><path class="lv-bed" d="M0.8 15.4Q0.0 14.0 0.8 12.6L7.2 1.4Q8.0 0.0 12.4 0.0L47.6 0.0Q52.0 0.0 52.8 1.4L59.2 12.6Q60.0 14.0 59.2 15.4L52.8 26.6Q52.0 28.0 47.6 28.0L12.4 28.0Q8.0 28.0 7.2 26.6Z"></path><path class="lv-tr" d="M3.1 15.2Q2.4 14.0 3.1 12.8L8.6 3.6Q9.3 2.4 13.5 2.4L46.5 2.4Q50.7 2.4 51.4 3.6L56.9 12.8Q57.6 14.0 56.9 15.2L51.4 24.4Q50.7 25.6 46.5 25.6L13.5 25.6Q9.3 25.6 8.6 24.4Z"></path><g class="lv-k"><path class="lv-s" d="M24.8 14.3Q25.6 15.6 24.8 16.9L21.6 22.6Q20.8 23.9 19.3 23.9L12.7 23.9Q11.2 23.9 10.4 22.6L7.2 16.9Q6.4 15.6 7.2 14.3L10.4 8.6Q11.2 7.3 12.7 7.3L19.3 7.3Q20.8 7.3 21.6 8.6Z"></path><path class="lv-t" d="M24.8 12.1Q25.6 13.4 24.8 14.7L21.6 20.4Q20.8 21.7 19.3 21.7L12.7 21.7Q11.2 21.7 10.4 20.4L7.2 14.7Q6.4 13.4 7.2 12.1L10.4 6.4Q11.2 5.1 12.7 5.1L19.3 5.1Q20.8 5.1 21.6 6.4Z"></path></g></svg></span></label>
+        <label class="s6-row"><span class="s6-grow">Стратегия<span class="s6-sub">Если не открывается, выберите другую</span></span><select class="s6-in" data-value="strategy" data-on-change="setStrategy" data-disabled="noStrategy" aria-label="Стратегия" data-style="width: 168px; height: 36px; padding: 0 8px; font-size: 14px; color-scheme: dark"><x-for data-each="strategies" data-as="o"><option data-value="o.id">{{ o.name }}</option></x-for></select></label>
+      </div>
+      <div class="s6-sheet" data-style="margin-top: 14px">
+        <label class="s6-row"><span class="s6-grow">Telegram<span class="s6-sub">{{ tgText }}</span></span><span class="s6-lev"><input class="s6-sw" type="checkbox" data-checked="opt.tg" data-on-change="flip.tg"><svg width="60" height="30" viewBox="0 0 60 30" fill="none" aria-hidden="true"><path class="lv-bed" d="M0.8 15.4Q0.0 14.0 0.8 12.6L7.2 1.4Q8.0 0.0 12.4 0.0L47.6 0.0Q52.0 0.0 52.8 1.4L59.2 12.6Q60.0 14.0 59.2 15.4L52.8 26.6Q52.0 28.0 47.6 28.0L12.4 28.0Q8.0 28.0 7.2 26.6Z"></path><path class="lv-tr" d="M3.1 15.2Q2.4 14.0 3.1 12.8L8.6 3.6Q9.3 2.4 13.5 2.4L46.5 2.4Q50.7 2.4 51.4 3.6L56.9 12.8Q57.6 14.0 56.9 15.2L51.4 24.4Q50.7 25.6 46.5 25.6L13.5 25.6Q9.3 25.6 8.6 24.4Z"></path><g class="lv-k"><path class="lv-s" d="M24.8 14.3Q25.6 15.6 24.8 16.9L21.6 22.6Q20.8 23.9 19.3 23.9L12.7 23.9Q11.2 23.9 10.4 22.6L7.2 16.9Q6.4 15.6 7.2 14.3L10.4 8.6Q11.2 7.3 12.7 7.3L19.3 7.3Q20.8 7.3 21.6 8.6Z"></path><path class="lv-t" d="M24.8 12.1Q25.6 13.4 24.8 14.7L21.6 20.4Q20.8 21.7 19.3 21.7L12.7 21.7Q11.2 21.7 10.4 20.4L7.2 14.7Q6.4 13.4 7.2 12.1L10.4 6.4Q11.2 5.1 12.7 5.1L19.3 5.1Q20.8 5.1 21.6 6.4Z"></path></g></svg></span></label>
+        <div class="s6-row"><span class="s6-grow">Прокси MTProto для Telegram<span class="s6-sub">127.0.0.1, порт 1443. Секрет возьмите в окне TG WS Proxy</span></span><button class="s6-btn" data-on-click="copy">{{ copyBtn }}</button></div>
+      </div>
+      <h2 class="s6-h2">Поведение</h2><div class="s6-sheet">
+        <label class="s6-row"><span class="s6-grow">Пауза, пока включён туннель<span class="s6-sub">Через прокси обход не нужен</span></span><span class="s6-lev"><input class="s6-sw" type="checkbox" data-checked="opt.pause" data-on-change="flip.pause"><svg width="60" height="30" viewBox="0 0 60 30" fill="none" aria-hidden="true"><path class="lv-bed" d="M0.8 15.4Q0.0 14.0 0.8 12.6L7.2 1.4Q8.0 0.0 12.4 0.0L47.6 0.0Q52.0 0.0 52.8 1.4L59.2 12.6Q60.0 14.0 59.2 15.4L52.8 26.6Q52.0 28.0 47.6 28.0L12.4 28.0Q8.0 28.0 7.2 26.6Z"></path><path class="lv-tr" d="M3.1 15.2Q2.4 14.0 3.1 12.8L8.6 3.6Q9.3 2.4 13.5 2.4L46.5 2.4Q50.7 2.4 51.4 3.6L56.9 12.8Q57.6 14.0 56.9 15.2L51.4 24.4Q50.7 25.6 46.5 25.6L13.5 25.6Q9.3 25.6 8.6 24.4Z"></path><g class="lv-k"><path class="lv-s" d="M24.8 14.3Q25.6 15.6 24.8 16.9L21.6 22.6Q20.8 23.9 19.3 23.9L12.7 23.9Q11.2 23.9 10.4 22.6L7.2 16.9Q6.4 15.6 7.2 14.3L10.4 8.6Q11.2 7.3 12.7 7.3L19.3 7.3Q20.8 7.3 21.6 8.6Z"></path><path class="lv-t" d="M24.8 12.1Q25.6 13.4 24.8 14.7L21.6 20.4Q20.8 21.7 19.3 21.7L12.7 21.7Q11.2 21.7 10.4 20.4L7.2 14.7Q6.4 13.4 7.2 12.1L10.4 6.4Q11.2 5.1 12.7 5.1L19.3 5.1Q20.8 5.1 21.6 6.4Z"></path></g></svg></span></label>
+        <label class="s6-row"><span class="s6-grow">Обновлять автоматически</span><span class="s6-lev"><input class="s6-sw" type="checkbox" data-checked="opt.upd" data-on-change="flip.upd"><svg width="60" height="30" viewBox="0 0 60 30" fill="none" aria-hidden="true"><path class="lv-bed" d="M0.8 15.4Q0.0 14.0 0.8 12.6L7.2 1.4Q8.0 0.0 12.4 0.0L47.6 0.0Q52.0 0.0 52.8 1.4L59.2 12.6Q60.0 14.0 59.2 15.4L52.8 26.6Q52.0 28.0 47.6 28.0L12.4 28.0Q8.0 28.0 7.2 26.6Z"></path><path class="lv-tr" d="M3.1 15.2Q2.4 14.0 3.1 12.8L8.6 3.6Q9.3 2.4 13.5 2.4L46.5 2.4Q50.7 2.4 51.4 3.6L56.9 12.8Q57.6 14.0 56.9 15.2L51.4 24.4Q50.7 25.6 46.5 25.6L13.5 25.6Q9.3 25.6 8.6 24.4Z"></path><g class="lv-k"><path class="lv-s" d="M24.8 14.3Q25.6 15.6 24.8 16.9L21.6 22.6Q20.8 23.9 19.3 23.9L12.7 23.9Q11.2 23.9 10.4 22.6L7.2 16.9Q6.4 15.6 7.2 14.3L10.4 8.6Q11.2 7.3 12.7 7.3L19.3 7.3Q20.8 7.3 21.6 8.6Z"></path><path class="lv-t" d="M24.8 12.1Q25.6 13.4 24.8 14.7L21.6 20.4Q20.8 21.7 19.3 21.7L12.7 21.7Q11.2 21.7 10.4 20.4L7.2 14.7Q6.4 13.4 7.2 12.1L10.4 6.4Q11.2 5.1 12.7 5.1L19.3 5.1Q20.8 5.1 21.6 6.4Z"></path></g></svg></span></label>
+      </div>
+      <h2 class="s6-h2">Обслуживание</h2>
+      <div data-style="display: flex; flex-wrap: wrap; gap: 8px"><button class="s6-btn" data-on-click="bypUpdate" data-disabled="bypBusyNow">Обновить сейчас</button><button class="s6-btn" data-on-click="bypTests">Проверить стратегии</button><button class="s6-btn" data-on-click="bypDefender">Разрешить в Защитнике</button><button class="s6-btn" data-on-click="bypFolder">Открыть папку</button></div>
+      </div>
+    </div>
+      </div></x-if>
+      <x-if data-if="isSettings"><div class="s6-page" data-style="flex: 1; min-height: 0; display: flex; flex-direction: column">
+    <div class="s6-scroll" data-style="flex: 1; min-height: 0; padding: 0 10px 24px 20px; scrollbar-gutter: stable">
+      <div class="s6-sheet" role="radiogroup" aria-label="Режим работы">
+        <x-for data-each="modes" data-as="m"><button class="s6-row" role="radio" aria-checked="{{ m.on }}" data-on-click="m.pick" data-style="min-height: 62px"><span class="{{ m.dot }}"></span><span class="s6-grow">{{ m.name }}<span class="s6-sub">{{ m.hint }}</span></span></button></x-for>
+      </div>
+      <div class="s6-sheet" data-style="margin-top: 14px">
+        <button class="s6-row" data-on-click="openProxy">Прокси<span class="s6-val s6-grow" data-style="text-align: right">{{ proxyText }}</span><span data-style="color: #8f9dc0; display: flex"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"></path></svg></span></button>
+      </div>
+      <h2 class="s6-h2">Запуск</h2><div class="s6-sheet">
+        <label class="s6-row"><span class="s6-grow">Запускать вместе с Windows</span><span class="s6-lev"><input class="s6-sw" type="checkbox" data-checked="opt.start" data-on-change="flip.start"><svg width="60" height="30" viewBox="0 0 60 30" fill="none" aria-hidden="true"><path class="lv-bed" d="M0.8 15.4Q0.0 14.0 0.8 12.6L7.2 1.4Q8.0 0.0 12.4 0.0L47.6 0.0Q52.0 0.0 52.8 1.4L59.2 12.6Q60.0 14.0 59.2 15.4L52.8 26.6Q52.0 28.0 47.6 28.0L12.4 28.0Q8.0 28.0 7.2 26.6Z"></path><path class="lv-tr" d="M3.1 15.2Q2.4 14.0 3.1 12.8L8.6 3.6Q9.3 2.4 13.5 2.4L46.5 2.4Q50.7 2.4 51.4 3.6L56.9 12.8Q57.6 14.0 56.9 15.2L51.4 24.4Q50.7 25.6 46.5 25.6L13.5 25.6Q9.3 25.6 8.6 24.4Z"></path><g class="lv-k"><path class="lv-s" d="M24.8 14.3Q25.6 15.6 24.8 16.9L21.6 22.6Q20.8 23.9 19.3 23.9L12.7 23.9Q11.2 23.9 10.4 22.6L7.2 16.9Q6.4 15.6 7.2 14.3L10.4 8.6Q11.2 7.3 12.7 7.3L19.3 7.3Q20.8 7.3 21.6 8.6Z"></path><path class="lv-t" d="M24.8 12.1Q25.6 13.4 24.8 14.7L21.6 20.4Q20.8 21.7 19.3 21.7L12.7 21.7Q11.2 21.7 10.4 20.4L7.2 14.7Q6.4 13.4 7.2 12.1L10.4 6.4Q11.2 5.1 12.7 5.1L19.3 5.1Q20.8 5.1 21.6 6.4Z"></path></g></svg></span></label>
+        <label class="s6-row"><span class="s6-grow">Сразу подключать прокси<span class="s6-sub">Интернет закрыт, пока туннель не поднимется</span></span><span class="s6-lev"><input class="s6-sw" type="checkbox" data-checked="opt.auto" data-on-change="flip.auto"><svg width="60" height="30" viewBox="0 0 60 30" fill="none" aria-hidden="true"><path class="lv-bed" d="M0.8 15.4Q0.0 14.0 0.8 12.6L7.2 1.4Q8.0 0.0 12.4 0.0L47.6 0.0Q52.0 0.0 52.8 1.4L59.2 12.6Q60.0 14.0 59.2 15.4L52.8 26.6Q52.0 28.0 47.6 28.0L12.4 28.0Q8.0 28.0 7.2 26.6Z"></path><path class="lv-tr" d="M3.1 15.2Q2.4 14.0 3.1 12.8L8.6 3.6Q9.3 2.4 13.5 2.4L46.5 2.4Q50.7 2.4 51.4 3.6L56.9 12.8Q57.6 14.0 56.9 15.2L51.4 24.4Q50.7 25.6 46.5 25.6L13.5 25.6Q9.3 25.6 8.6 24.4Z"></path><g class="lv-k"><path class="lv-s" d="M24.8 14.3Q25.6 15.6 24.8 16.9L21.6 22.6Q20.8 23.9 19.3 23.9L12.7 23.9Q11.2 23.9 10.4 22.6L7.2 16.9Q6.4 15.6 7.2 14.3L10.4 8.6Q11.2 7.3 12.7 7.3L19.3 7.3Q20.8 7.3 21.6 8.6Z"></path><path class="lv-t" d="M24.8 12.1Q25.6 13.4 24.8 14.7L21.6 20.4Q20.8 21.7 19.3 21.7L12.7 21.7Q11.2 21.7 10.4 20.4L7.2 14.7Q6.4 13.4 7.2 12.1L10.4 6.4Q11.2 5.1 12.7 5.1L19.3 5.1Q20.8 5.1 21.6 6.4Z"></path></g></svg></span></label>
+      </div>
+      <h2 class="s6-h2">Скрытность</h2><div class="s6-sheet">
+        <label class="s6-row"><span class="s6-grow">Часовой пояс как у прокси<span class="s6-sub">Windows вернёт ваш пояс после отключения</span></span><span class="s6-lev"><input class="s6-sw" type="checkbox" data-checked="opt.tz" data-on-change="flip.tz"><svg width="60" height="30" viewBox="0 0 60 30" fill="none" aria-hidden="true"><path class="lv-bed" d="M0.8 15.4Q0.0 14.0 0.8 12.6L7.2 1.4Q8.0 0.0 12.4 0.0L47.6 0.0Q52.0 0.0 52.8 1.4L59.2 12.6Q60.0 14.0 59.2 15.4L52.8 26.6Q52.0 28.0 47.6 28.0L12.4 28.0Q8.0 28.0 7.2 26.6Z"></path><path class="lv-tr" d="M3.1 15.2Q2.4 14.0 3.1 12.8L8.6 3.6Q9.3 2.4 13.5 2.4L46.5 2.4Q50.7 2.4 51.4 3.6L56.9 12.8Q57.6 14.0 56.9 15.2L51.4 24.4Q50.7 25.6 46.5 25.6L13.5 25.6Q9.3 25.6 8.6 24.4Z"></path><g class="lv-k"><path class="lv-s" d="M24.8 14.3Q25.6 15.6 24.8 16.9L21.6 22.6Q20.8 23.9 19.3 23.9L12.7 23.9Q11.2 23.9 10.4 22.6L7.2 16.9Q6.4 15.6 7.2 14.3L10.4 8.6Q11.2 7.3 12.7 7.3L19.3 7.3Q20.8 7.3 21.6 8.6Z"></path><path class="lv-t" d="M24.8 12.1Q25.6 13.4 24.8 14.7L21.6 20.4Q20.8 21.7 19.3 21.7L12.7 21.7Q11.2 21.7 10.4 20.4L7.2 14.7Q6.4 13.4 7.2 12.1L10.4 6.4Q11.2 5.1 12.7 5.1L19.3 5.1Q20.8 5.1 21.6 6.4Z"></path></g></svg></span></label>
+        <label class="s6-row"><span class="s6-grow">Скрывать местоположение<span class="s6-sub">Программы не видят GPS и сети Wi-Fi вокруг</span></span><span class="s6-lev"><input class="s6-sw" type="checkbox" data-checked="opt.geo" data-on-change="flip.geo"><svg width="60" height="30" viewBox="0 0 60 30" fill="none" aria-hidden="true"><path class="lv-bed" d="M0.8 15.4Q0.0 14.0 0.8 12.6L7.2 1.4Q8.0 0.0 12.4 0.0L47.6 0.0Q52.0 0.0 52.8 1.4L59.2 12.6Q60.0 14.0 59.2 15.4L52.8 26.6Q52.0 28.0 47.6 28.0L12.4 28.0Q8.0 28.0 7.2 26.6Z"></path><path class="lv-tr" d="M3.1 15.2Q2.4 14.0 3.1 12.8L8.6 3.6Q9.3 2.4 13.5 2.4L46.5 2.4Q50.7 2.4 51.4 3.6L56.9 12.8Q57.6 14.0 56.9 15.2L51.4 24.4Q50.7 25.6 46.5 25.6L13.5 25.6Q9.3 25.6 8.6 24.4Z"></path><g class="lv-k"><path class="lv-s" d="M24.8 14.3Q25.6 15.6 24.8 16.9L21.6 22.6Q20.8 23.9 19.3 23.9L12.7 23.9Q11.2 23.9 10.4 22.6L7.2 16.9Q6.4 15.6 7.2 14.3L10.4 8.6Q11.2 7.3 12.7 7.3L19.3 7.3Q20.8 7.3 21.6 8.6Z"></path><path class="lv-t" d="M24.8 12.1Q25.6 13.4 24.8 14.7L21.6 20.4Q20.8 21.7 19.3 21.7L12.7 21.7Q11.2 21.7 10.4 20.4L7.2 14.7Q6.4 13.4 7.2 12.1L10.4 6.4Q11.2 5.1 12.7 5.1L19.3 5.1Q20.8 5.1 21.6 6.4Z"></path></g></svg></span></label>
+      </div>
+      <h2 class="s6-h2">Вид</h2><div class="s6-sheet">
+        <label class="s6-row"><span class="s6-grow">Виджет на рабочем столе<span class="s6-sub">Маленькое окно со статусом и кнопкой</span></span><span class="s6-lev"><input class="s6-sw" type="checkbox" data-checked="opt.widget" data-on-change="flip.widget"><svg width="60" height="30" viewBox="0 0 60 30" fill="none" aria-hidden="true"><path class="lv-bed" d="M0.8 15.4Q0.0 14.0 0.8 12.6L7.2 1.4Q8.0 0.0 12.4 0.0L47.6 0.0Q52.0 0.0 52.8 1.4L59.2 12.6Q60.0 14.0 59.2 15.4L52.8 26.6Q52.0 28.0 47.6 28.0L12.4 28.0Q8.0 28.0 7.2 26.6Z"></path><path class="lv-tr" d="M3.1 15.2Q2.4 14.0 3.1 12.8L8.6 3.6Q9.3 2.4 13.5 2.4L46.5 2.4Q50.7 2.4 51.4 3.6L56.9 12.8Q57.6 14.0 56.9 15.2L51.4 24.4Q50.7 25.6 46.5 25.6L13.5 25.6Q9.3 25.6 8.6 24.4Z"></path><g class="lv-k"><path class="lv-s" d="M24.8 14.3Q25.6 15.6 24.8 16.9L21.6 22.6Q20.8 23.9 19.3 23.9L12.7 23.9Q11.2 23.9 10.4 22.6L7.2 16.9Q6.4 15.6 7.2 14.3L10.4 8.6Q11.2 7.3 12.7 7.3L19.3 7.3Q20.8 7.3 21.6 8.6Z"></path><path class="lv-t" d="M24.8 12.1Q25.6 13.4 24.8 14.7L21.6 20.4Q20.8 21.7 19.3 21.7L12.7 21.7Q11.2 21.7 10.4 20.4L7.2 14.7Q6.4 13.4 7.2 12.1L10.4 6.4Q11.2 5.1 12.7 5.1L19.3 5.1Q20.8 5.1 21.6 6.4Z"></path></g></svg></span></label>
+        <x-if data-if="opt.widget"><div class="s6-row s6-line" role="radiogroup" aria-label="Размер виджета" data-style="gap: 6px; flex-wrap: wrap"><span class="s6-grow">Размер</span><x-for data-each="sizes" data-as="z"><button class="s6-btn st-size" role="radio" aria-checked="{{ z.on }}" data-on-click="z.pick">{{ z.name }}</button></x-for></div></x-if>
+        <label class="s6-row"><span class="s6-grow">Поверх других окон</span><span class="s6-lev"><input class="s6-sw" type="checkbox" data-checked="opt.top" data-on-change="flip.top"><svg width="60" height="30" viewBox="0 0 60 30" fill="none" aria-hidden="true"><path class="lv-bed" d="M0.8 15.4Q0.0 14.0 0.8 12.6L7.2 1.4Q8.0 0.0 12.4 0.0L47.6 0.0Q52.0 0.0 52.8 1.4L59.2 12.6Q60.0 14.0 59.2 15.4L52.8 26.6Q52.0 28.0 47.6 28.0L12.4 28.0Q8.0 28.0 7.2 26.6Z"></path><path class="lv-tr" d="M3.1 15.2Q2.4 14.0 3.1 12.8L8.6 3.6Q9.3 2.4 13.5 2.4L46.5 2.4Q50.7 2.4 51.4 3.6L56.9 12.8Q57.6 14.0 56.9 15.2L51.4 24.4Q50.7 25.6 46.5 25.6L13.5 25.6Q9.3 25.6 8.6 24.4Z"></path><g class="lv-k"><path class="lv-s" d="M24.8 14.3Q25.6 15.6 24.8 16.9L21.6 22.6Q20.8 23.9 19.3 23.9L12.7 23.9Q11.2 23.9 10.4 22.6L7.2 16.9Q6.4 15.6 7.2 14.3L10.4 8.6Q11.2 7.3 12.7 7.3L19.3 7.3Q20.8 7.3 21.6 8.6Z"></path><path class="lv-t" d="M24.8 12.1Q25.6 13.4 24.8 14.7L21.6 20.4Q20.8 21.7 19.3 21.7L12.7 21.7Q11.2 21.7 10.4 20.4L7.2 14.7Q6.4 13.4 7.2 12.1L10.4 6.4Q11.2 5.1 12.7 5.1L19.3 5.1Q20.8 5.1 21.6 6.4Z"></path></g></svg></span></label>
+      </div>
+      <h2 class="s6-h2">Сеть</h2><div class="s6-sheet">
+        <label class="s6-row"><span class="s6-grow">Быстрый DNS<span class="s6-sub">Адреса сайтов находит прокси, без ожидания</span></span><span class="s6-lev"><input class="s6-sw" type="checkbox" data-checked="opt.dns" data-on-change="flip.dns"><svg width="60" height="30" viewBox="0 0 60 30" fill="none" aria-hidden="true"><path class="lv-bed" d="M0.8 15.4Q0.0 14.0 0.8 12.6L7.2 1.4Q8.0 0.0 12.4 0.0L47.6 0.0Q52.0 0.0 52.8 1.4L59.2 12.6Q60.0 14.0 59.2 15.4L52.8 26.6Q52.0 28.0 47.6 28.0L12.4 28.0Q8.0 28.0 7.2 26.6Z"></path><path class="lv-tr" d="M3.1 15.2Q2.4 14.0 3.1 12.8L8.6 3.6Q9.3 2.4 13.5 2.4L46.5 2.4Q50.7 2.4 51.4 3.6L56.9 12.8Q57.6 14.0 56.9 15.2L51.4 24.4Q50.7 25.6 46.5 25.6L13.5 25.6Q9.3 25.6 8.6 24.4Z"></path><g class="lv-k"><path class="lv-s" d="M24.8 14.3Q25.6 15.6 24.8 16.9L21.6 22.6Q20.8 23.9 19.3 23.9L12.7 23.9Q11.2 23.9 10.4 22.6L7.2 16.9Q6.4 15.6 7.2 14.3L10.4 8.6Q11.2 7.3 12.7 7.3L19.3 7.3Q20.8 7.3 21.6 8.6Z"></path><path class="lv-t" d="M24.8 12.1Q25.6 13.4 24.8 14.7L21.6 20.4Q20.8 21.7 19.3 21.7L12.7 21.7Q11.2 21.7 10.4 20.4L7.2 14.7Q6.4 13.4 7.2 12.1L10.4 6.4Q11.2 5.1 12.7 5.1L19.3 5.1Q20.8 5.1 21.6 6.4Z"></path></g></svg></span></label>
+        <label class="s6-row"><span class="s6-grow">Быстрый сетевой стек<span class="s6-sub">Меньше нагрузка на процессор</span></span><span class="s6-lev"><input class="s6-sw" type="checkbox" data-checked="opt.stack" data-on-change="flip.stack"><svg width="60" height="30" viewBox="0 0 60 30" fill="none" aria-hidden="true"><path class="lv-bed" d="M0.8 15.4Q0.0 14.0 0.8 12.6L7.2 1.4Q8.0 0.0 12.4 0.0L47.6 0.0Q52.0 0.0 52.8 1.4L59.2 12.6Q60.0 14.0 59.2 15.4L52.8 26.6Q52.0 28.0 47.6 28.0L12.4 28.0Q8.0 28.0 7.2 26.6Z"></path><path class="lv-tr" d="M3.1 15.2Q2.4 14.0 3.1 12.8L8.6 3.6Q9.3 2.4 13.5 2.4L46.5 2.4Q50.7 2.4 51.4 3.6L56.9 12.8Q57.6 14.0 56.9 15.2L51.4 24.4Q50.7 25.6 46.5 25.6L13.5 25.6Q9.3 25.6 8.6 24.4Z"></path><g class="lv-k"><path class="lv-s" d="M24.8 14.3Q25.6 15.6 24.8 16.9L21.6 22.6Q20.8 23.9 19.3 23.9L12.7 23.9Q11.2 23.9 10.4 22.6L7.2 16.9Q6.4 15.6 7.2 14.3L10.4 8.6Q11.2 7.3 12.7 7.3L19.3 7.3Q20.8 7.3 21.6 8.6Z"></path><path class="lv-t" d="M24.8 12.1Q25.6 13.4 24.8 14.7L21.6 20.4Q20.8 21.7 19.3 21.7L12.7 21.7Q11.2 21.7 10.4 20.4L7.2 14.7Q6.4 13.4 7.2 12.1L10.4 6.4Q11.2 5.1 12.7 5.1L19.3 5.1Q20.8 5.1 21.6 6.4Z"></path></g></svg></span></label>
+        <label class="s6-row"><span class="s6-grow">Локальная сеть мимо прокси<span class="s6-sub">Принтеры и домашние диски останутся доступны</span></span><span class="s6-lev"><input class="s6-sw" type="checkbox" data-checked="opt.lan" data-on-change="flip.lan"><svg width="60" height="30" viewBox="0 0 60 30" fill="none" aria-hidden="true"><path class="lv-bed" d="M0.8 15.4Q0.0 14.0 0.8 12.6L7.2 1.4Q8.0 0.0 12.4 0.0L47.6 0.0Q52.0 0.0 52.8 1.4L59.2 12.6Q60.0 14.0 59.2 15.4L52.8 26.6Q52.0 28.0 47.6 28.0L12.4 28.0Q8.0 28.0 7.2 26.6Z"></path><path class="lv-tr" d="M3.1 15.2Q2.4 14.0 3.1 12.8L8.6 3.6Q9.3 2.4 13.5 2.4L46.5 2.4Q50.7 2.4 51.4 3.6L56.9 12.8Q57.6 14.0 56.9 15.2L51.4 24.4Q50.7 25.6 46.5 25.6L13.5 25.6Q9.3 25.6 8.6 24.4Z"></path><g class="lv-k"><path class="lv-s" d="M24.8 14.3Q25.6 15.6 24.8 16.9L21.6 22.6Q20.8 23.9 19.3 23.9L12.7 23.9Q11.2 23.9 10.4 22.6L7.2 16.9Q6.4 15.6 7.2 14.3L10.4 8.6Q11.2 7.3 12.7 7.3L19.3 7.3Q20.8 7.3 21.6 8.6Z"></path><path class="lv-t" d="M24.8 12.1Q25.6 13.4 24.8 14.7L21.6 20.4Q20.8 21.7 19.3 21.7L12.7 21.7Q11.2 21.7 10.4 20.4L7.2 14.7Q6.4 13.4 7.2 12.1L10.4 6.4Q11.2 5.1 12.7 5.1L19.3 5.1Q20.8 5.1 21.6 6.4Z"></path></g></svg></span></label>
+        <div class="s6-row"><span class="s6-grow">DNS-сервер<span class="s6-sub">Запросы к нему идут через прокси</span></span><input class="s6-in" data-value="dns" data-on-input="setDns" data-on-change="saveDns" inputmode="decimal" aria-label="DNS-сервер" data-style="width: 130px; height: 36px; font-size: 14px"></div>
+      </div>
+      <h2 class="s6-h2">О программе</h2><div class="s6-sheet">
+        <div class="s6-row"><span class="s6-grow">Версия {{ version }}<span class="s6-sub">{{ updText }}</span></span><button class="s6-btn" data-on-click="update" data-disabled="updBusy">{{ updBtn }}</button></div>
+        <button class="s6-row" data-on-click="openLog">Журнал и восстановление<span class="s6-val s6-grow" data-style="text-align: right"></span><span data-style="color: #8f9dc0; display: flex"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"></path></svg></span></button>
+      </div>
+    </div>
+      </div></x-if>
+      <x-if data-if="isProxy"><div class="s6-sheetin" data-style="flex: 1; min-height: 0; display: flex; flex-direction: column">
+    <div data-style="flex: none; display: flex; align-items: center; gap: 6px; padding: 0 20px 12px 14px"><button class="s6-icon" data-on-click="goBack" aria-label="Назад"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"></path></svg></button><h1 class="s6-h1 s6-grow">Прокси</h1></div>
+    <div class="s6-scroll" data-style="flex: 1; min-height: 0; padding: 0 10px 24px 20px; scrollbar-gutter: stable">
+      <div class="s6-sheet" role="radiogroup" aria-label="Протокол">
+        <x-for data-each="protos" data-as="m"><button class="s6-row" role="radio" aria-checked="{{ m.on }}" data-on-click="m.pick" data-style="min-height: 56px"><span class="{{ m.dot }}"></span><span class="s6-grow">{{ m.name }}<span class="s6-sub">{{ m.hint }}</span></span></button></x-for>
+      </div>
+      <div data-style="display: grid; grid-template-columns: minmax(0, 1fr) 112px; gap: 14px 12px; margin: 20px 10px 0 0">
+        <label class="s6-field">Адрес<input class="s6-in" data-value="host" data-on-input="setHost" placeholder="proxy.example.com" spellcheck="false"></label>
+        <label class="s6-field">Порт<input class="s6-in" data-value="port" data-on-input="setPort" inputmode="numeric" aria-invalid="{{ portBad }}"></label>
+        <label class="s6-field">Логин<input class="s6-in" data-value="user" autocomplete="off" spellcheck="false" data-on-input="setUser"></label>
+        <span></span>
+        <label class="s6-field">Пароль<input class="s6-in" type="{{ passType }}" data-value="pass" placeholder="{{ passHint }}" autocomplete="off" data-on-input="setPass"></label>
+        <button class="s6-btn" data-on-click="showPass" data-style="height: 44px; align-self: end">{{ passBtn }}</button>
+      </div>
+      <p role="status" data-style="margin: 12px 2px 0; min-height: 20px; font-size: 14px; line-height: 20px; color: {{ formColor }}">{{ formText }}</p>
+    </div>
+    <div data-style="flex: none; padding: 12px 20px; border-top: 1px solid #1b2748"><button class="s6-btn s6-main" data-on-click="save" data-disabled="cantSave" data-style="width: 100%; height: 44px">Сохранить</button></div>
+      </div></x-if>
+      <x-if data-if="isLog"><div class="s6-sheetin" data-style="flex: 1; min-height: 0; display: flex; flex-direction: column">
+    <div data-style="flex: none; display: flex; align-items: center; gap: 6px; padding: 0 20px 12px 14px"><button class="s6-icon" data-on-click="goBack" aria-label="Назад"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"></path></svg></button><h1 class="s6-h1 s6-grow">Журнал</h1></div>
+    <div class="s6-scroll" data-style="flex: 1; min-height: 0; margin: 0 20px; padding: 12px 6px 12px 14px; border-radius: 14px; background: #0c1429; font: 12px/19px Consolas, 'Cascadia Mono', monospace; color: #b9c5e2; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text" id="log" tabindex="0">{{ logText }}</div>
+    <div data-style="flex: none; padding: 14px 20px 16px"><p data-style="margin: 0 0 10px; font-size: 13px; line-height: 18px; color: #a9b6d4">Пропал интернет, а S Tunnel не открывается? Запустите аварийный скрипт: он снимет блокировку и вернёт настройки Windows.</p><button class="s6-btn" data-on-click="emergency" data-style="width: 100%; height: 44px">Показать скрипт в папке</button></div>
+      </div></x-if>
+    </section>
 
-  <div id="toast" class="toast hidden"></div>
-  <script src="app.js"></script>
+  <div aria-hidden="true" data-style="position: absolute; inset: 0; box-shadow: inset 0 0 0 1px rgba(174,190,255,.16); pointer-events: none"></div>
+  <header class="{{ titleBar }}" data-style="position: absolute; left: 0; right: 0; top: 0; height: 44px; display: flex; align-items: center; justify-content: space-between; padding: 0 6px 0 14px">
+    <div data-style="display: flex; align-items: center; gap: 8px">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#aebeff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6l8-3z"></path><path d="M8.5 12l2.5 2.5 4.5-5"></path></svg>
+      <span data-style="font-size: 13px; font-weight: 600">S Tunnel</span>
+    </div>
+    <div data-style="display: flex; gap: 2px">
+      <button class="s6-win" data-on-click="winMin" aria-label="Свернуть" title="Свернуть" data-style="width: 40px; height: 32px; border: 0; border-radius: 8px; background: transparent; display: grid; place-items: center"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6h8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"></path></svg></button>
+      <button class="s6-win" data-on-click="winFull" aria-label="{{ fullLabel }}" title="{{ fullLabel }}" data-style="width: 40px; height: 32px; border: 0; border-radius: 8px; background: transparent; display: grid; place-items: center"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ fullIcon }}"></path></svg></button>
+      <button class="s6-win s6-x" data-on-click="winClose" aria-label="Закрыть" title="Закрыть в трей" data-style="width: 40px; height: 32px; border: 0; border-radius: 8px; background: transparent; display: grid; place-items: center"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"></path></svg></button>
+    </div>
+  </header>
+</div>
+</template>
+<script src="globe-data.js"></script>
+<script src="globe.js"></script>
+<script src="view.js"></script>
+<script src="status.js"></script>
+<script src="app.js"></script>
 </body>
 </html>

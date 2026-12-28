@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, Tray, Menu, ipcMain, safeStorage, nativeImage, dialog, shell, Notification } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, safeStorage, nativeImage, dialog, shell, Notification, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { Tunnel, FAKEIP_DB } = require('./src/tunnel');
@@ -27,6 +27,7 @@ const emergencyScript = app.isPackaged
 const DEFAULTS = {
   host: '', port: 8080, protocol: 'http', username: '', passwordEnc: '',
   allowLan: false, dnsServer: '1.1.1.1', autoConnect: false, autostart: false, mode: 'full', fakeIp: true, fastStack: true, hideLocation: true, cachedIp: '', guardedApps: [], excludedApps: [], syncTimezone: true,
+  widget: false, widgetSize: 'm', widgetTop: false, widgetPos: null,
   bypass: {},
 };
 const BYPASS_DEFAULTS = { enabled: false, zapret: true, tg: true, strategy: 'general.bat', pauseWithTunnel: true, autoUpdate: true,
@@ -86,7 +87,8 @@ tunnel.on('stack-fallback', () => {
 });
 const removeFakeIpTable = () => { try { fs.rmSync(FAKEIP_DB, { force: true }); } catch {} };
 
-const send = (ch, data) => { if (win && !win.isDestroyed()) win.webContents.send(ch, data); };
+let widget = null;
+const send = (ch, data) => { for (const w of [win, widget]) if (w && !w.isDestroyed()) w.webContents.send(ch, data); };
 let updating = false;
 let afterUpdateReconnect = false;
 const updater = new Updater({
@@ -130,6 +132,7 @@ const guard = new AppGuard({
   getApps: () => guardedWithCompanions(),
   onBlocked: (a) => {
     tunnel.log(`Закрыто приложение ${a.name}: туннель не подключён или проверка защиты не пройдена`);
+    send('blocked', a.name);
     const now = Date.now();
     if (now - (lastNotified.get(a.path) || 0) < 5000) return;
     lastNotified.set(a.path, now);
@@ -151,9 +154,43 @@ let tzInfo = null; // { iana, win, place, ip }
 const proxyKey = (s) => `${s.host}:${s.port}`;
 function saveTzCache(info) {
   const s = loadSettings();
-  s.tzCache = { proxy: proxyKey(s), iana: info.iana, win: info.win, place: info.place || '' };
+  s.tzCache = { proxy: proxyKey(s), iana: info.iana, win: info.win, place: info.place || '', lat: info.lat, lon: info.lon };
   saveSettings(s);
+  sendPlaces();
 }
+// ---- Точки на планете: «Вы» и прокси ----
+let ownPlace = null; // {lat, lon} — только в памяти
+let proxyPlace = null; // {proxy, lat, lon, place}
+const bootZone = Intl.DateTimeFormat().resolvedOptions().timeZone; // запасной вариант, пока место по IP не известно
+function places() {
+  const s = loadSettings(), c = s.tzCache;
+  const p = proxyPlace && proxyPlace.proxy === proxyKey(s) ? proxyPlace : (c && c.proxy === proxyKey(s) && c.lat !== undefined ? c : null);
+  return { own: ownPlace, zone: bootZone, proxy: p && { lat: p.lat, lon: p.lon, place: p.place || '' } };
+}
+function sendPlaces() { send('places', places()); }
+// Прямой запрос — только пока туннель выключен и сеть открыта. Началось подключение — запрос обрывается.
+let ownAsk = null;
+async function findOwnPlace() {
+  if (tunnel.state !== 'off' || ownAsk) return;
+  ownAsk = new AbortController();
+  try {
+    if (await firewall.isActive().catch(() => true)) return;
+    if (tunnel.state !== 'off') return;
+    ownPlace = await tz.detectOwnPlace(ownAsk.signal);
+    sendPlaces();
+  } catch { /* останется место по часовому поясу */ } finally { ownAsk = null; }
+}
+// Место прокси, когда часовой пояс не меняем (иначе оно приходит вместе с поясом)
+async function findProxyPlace() {
+  const s = loadSettings();
+  if (places().proxy && (proxyPlace || s.syncTimezone)) return;
+  const gen = tunnel.gen;
+  const info = await tz.detectProxyTimezone().catch(() => null);
+  if (!info || gen !== tunnel.gen || info.lat === undefined) return;
+  proxyPlace = { proxy: proxyKey(s), lat: info.lat, lon: info.lon, place: info.place || '' };
+  sendPlaces();
+}
+
 async function applyProxyTimezone() {
   if (!loadSettings().syncTimezone) return;
   tunnel.log('Определяю часовой пояс прокси…');
@@ -246,11 +283,41 @@ async function tzCheck() {
 };
 
 tunnel.on('log', (line) => {
-  const l = `[${new Date().toLocaleTimeString()}] ${line}`;
+  const l = `[${new Date().toLocaleTimeString('ru-RU')}] ${line}`;
   logBuf.push(l); if (logBuf.length > 500) logBuf.shift();
   send('log', l);
 });
-tunnel.on('state', (st) => { send('state', st); updateTray(st.state); });
+tunnel.on('state', (st) => {
+  send('state', st); updateTray(st.state);
+  if (st.state !== 'off') ownAsk?.abort();
+  if (st.state === 'on') { findProxyPlace(); askPrograms(); } else if (st.state === 'off') findOwnPlace();
+});
+tunnel.on('phase', (n) => send('phase', n));
+
+// ---- Какие программы сейчас в туннеле (для линий на планете и списка «Приложения») ----
+const KNOWN = { chrome: 'Chrome', msedge: 'Edge', firefox: 'Firefox', browser: 'Яндекс Браузер', telegram: 'Telegram', discord: 'Discord', claude: 'Claude', steam: 'Steam', steamwebhelper: 'Steam', spotify: 'Spotify', code: 'VS Code', epicgameslauncher: 'Epic Games', whatsapp: 'WhatsApp', opera: 'Opera', brave: 'Brave', qbittorrent: 'qBittorrent', zoom: 'Zoom' };
+const SYSTEM_RE = /\\windows\\|\\windowsapps\\microsoft(windows)?\.|\\s tunnel\\|sing-box|tgwsproxy|\\windows defender\\/i;
+let programs = [];
+let programsTimer = null;
+const visible = () => [win, widget].some((w) => w && !w.isDestroyed() && w.isVisible() && !w.isMinimized());
+async function askPrograms() {
+  clearTimeout(programsTimer);
+  if (tunnel.state !== 'on') { programs = []; send('programs', programs); return; }
+  if (visible()) {
+    try {
+      const seen = new Map();
+      for (const p of await tunnel.programs()) {
+        if (SYSTEM_RE.test(p.path)) continue;
+        const base = path.win32.basename(p.path).replace(/\.exe$/i, '');
+        const name = KNOWN[base.toLowerCase()] || base.charAt(0).toUpperCase() + base.slice(1);
+        if (!seen.has(name)) seen.set(name, { name, path: p.path, direct: p.direct });
+      }
+      programs = [...seen.values()].slice(0, 30);
+      send('programs', programs);
+    } catch { /* список не критичен: линии останутся без имён */ }
+  }
+  programsTimer = setTimeout(askPrograms, 5000);
+}
 
 // ---- «Обход блокировок»: zapret (Discord, YouTube) + TG WS Proxy (Telegram) ----
 const bypass = new Bypass({
@@ -389,19 +456,79 @@ async function setBypassEnabled(on) {
 
 function showWindow() {
   if (!win) createWindow();
+  if (win.isMinimized()) win.restore();
   win.show(); win.focus();
+}
+
+// Окно нарисовано само, без рамки Windows. Обычный вид — 460×720, на маленьких экранах всё пропорционально меньше.
+let full = false;
+function fitWindow() {
+  if (!win || win.isDestroyed()) return;
+  const area = screen.getDisplayMatching(win.getBounds()).workArea;
+  let zoom, box;
+  if (full) {
+    zoom = Math.max(0.6, Math.min(2, area.height / 900, area.width / 1240));
+    box = area;
+  } else {
+    zoom = Math.min(1, (area.height - 16) / 720);
+    const w = Math.round(460 * zoom), h = Math.round(720 * zoom);
+    const c = fitWindow.home || { x: area.x + (area.width - w) / 2, y: area.y + (area.height - h) / 2 };
+    box = { x: Math.round(Math.max(area.x, Math.min(c.x, area.x + area.width - w))), y: Math.round(Math.max(area.y, Math.min(c.y, area.y + area.height - h))), width: w, height: h };
+  }
+  win.setResizable(true);
+  win.setBounds(box);
+  win.setResizable(false);
+  win.webContents.setZoomFactor(zoom);
+  send('full', full);
+}
+function setFull(on) {
+  if (!win || on === full) return;
+  if (on) { const b = win.getBounds(); fitWindow.home = { x: b.x, y: b.y }; }
+  full = on;
+  fitWindow();
+}
+
+// ---- Виджет на рабочем столе ----
+const WIDGETS = { m: [360, 170], s: [170, 170], mini: [264, 56] };
+function closeWidget() { if (widget && !widget.isDestroyed()) widget.destroy(); widget = null; }
+function openWidget() {
+  closeWidget();
+  const s = loadSettings();
+  if (!s.widget) return;
+  const [width, height] = WIDGETS[s.widgetSize] || WIDGETS.m;
+  let pos = s.widgetPos;
+  const inside = (p, a) => p.x + width > a.x + 40 && p.x < a.x + a.width - 40 && p.y >= a.y - 10 && p.y < a.y + a.height - 30;
+  if (!pos || !screen.getAllDisplays().some((d) => inside(pos, d.workArea))) {
+    const a = screen.getPrimaryDisplay().workArea;
+    pos = { x: a.x + a.width - width - 24, y: a.y + 24 };
+  }
+  const w = widget = new BrowserWindow({
+    x: pos.x, y: pos.y, width, height, frame: false, transparent: true, resizable: false, maximizable: false, minimizable: false,
+    fullscreenable: false, skipTaskbar: true, hasShadow: false, show: false, alwaysOnTop: !!s.widgetTop, title: 'S Tunnel — виджет',
+    // отдельный раздел: масштаб главного окна не должен влиять на виджет
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, partition: 'widget' },
+  });
+  lockDown(w);
+  w.loadFile(path.join(__dirname, 'renderer', 'widget.html'), { query: { size: WIDGETS[s.widgetSize] ? s.widgetSize : 'm' } });
+  w.once('ready-to-show', () => { if (!w.isDestroyed()) w.showInactive(); });
+  let t;
+  w.on('move', () => { clearTimeout(t); t = setTimeout(() => { if (w.isDestroyed()) return; const [x, y] = w.getPosition(); const c = loadSettings(); c.widgetPos = { x, y }; saveSettings(c); }, 500); });
+}
+function lockDown(w) {
+  w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  w.webContents.on('will-navigate', (e) => e.preventDefault());
 }
 
 function createWindow() {
   win = new BrowserWindow({
-    width: 460, height: 720, minWidth: 420, minHeight: 600,
-    title: 'S Tunnel', autoHideMenuBar: true, backgroundColor: '#0f1115',
+    width: 460, height: 720, show: false, frame: false, resizable: false, maximizable: false, fullscreenable: false,
+    title: 'S Tunnel', backgroundColor: '#0a1020',
     icon: path.join(__dirname, 'assets', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  win.webContents.on('will-navigate', (e) => e.preventDefault());
+  lockDown(win);
+  win.webContents.on('did-finish-load', fitWindow);
   win.on('close', (e) => { if (!quitting) { e.preventDefault(); win.hide(); } });
 }
 
@@ -436,6 +563,10 @@ ipcMain.handle('get-init', async () => ({
   status: tunnel.snapshot(),
   log: logBuf,
   update: updater.status,
+  phase: tunnel.phase || 0,
+  places: places(),
+  programs,
+  full,
   killSwitchLeft: tunnel.state === 'off' ? await firewall.isActive().catch(() => false) : false,
 }));
 
@@ -458,14 +589,19 @@ ipcMain.handle('save-settings', (_e, inc) => {
   }
   if (inc.clearPassword) s.passwordEnc = '';
   saveSettings(s);
-  // переключили «часовой пояс прокси» / местоположение при включённом туннеле — применяем сразу
+  applyPrivacyNow(s, prevHide);
+  sendPlaces();
+  return publicSettings(s);
+});
+
+// переключили «часовой пояс прокси» / местоположение при включённом туннеле — применяем сразу
+function applyPrivacyNow(s, prevHide) {
   if (tunnel.state === 'on') {
     if (s.hideLocation !== prevHide) applyLocation(s.hideLocation);
     if (s.syncTimezone && !tzInfo?.win) applyProxyTimezone().catch((e) => tunnel.log(`Часовой пояс: ${e.message}`));
     if (!s.syncTimezone && tzInfo) tz.restore().then(() => { tzInfo = null; tunnel.log('Часовой пояс Windows возвращён'); }).catch(() => {});
   }
-  return publicSettings(s);
-});
+}
 
 // Режим работы и запуск: не требуют настроенного прокси (в режиме «Только обход» его может не быть)
 ipcMain.handle('save-prefs', async (_e, inc) => {
@@ -474,7 +610,13 @@ ipcMain.handle('save-prefs', async (_e, inc) => {
   if (['full', 'bypass'].includes(inc.mode)) s.mode = inc.mode;
   if (typeof inc.autostart === 'boolean') s.autostart = inc.autostart;
   if (typeof inc.autoConnect === 'boolean') s.autoConnect = inc.autoConnect;
+  const prev = { ...s };
+  for (const k of ['allowLan', 'syncTimezone', 'fakeIp', 'fastStack', 'hideLocation', 'widget', 'widgetTop']) if (typeof inc[k] === 'boolean') s[k] = inc[k];
+  if (WIDGETS[inc.widgetSize]) s.widgetSize = inc.widgetSize;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(inc.dnsServer || '')) s.dnsServer = inc.dnsServer;
   saveSettings(s);
+  if (s.hideLocation !== prev.hideLocation || s.syncTimezone !== prev.syncTimezone) applyPrivacyNow(s, prev.hideLocation);
+  if (['widget', 'widgetTop', 'widgetSize'].some((k) => s[k] !== prev[k])) openWidget();
   setAutostart(s.autostart);
   if (was !== s.mode) {
     tunnel.log(s.mode === 'bypass' ? 'Режим: только обход (без прокси)' : 'Режим: прокси + обход');
@@ -592,6 +734,14 @@ ipcMain.handle('apps-remove', async (_e, which, p) => {
   return { apps: appsView(which) };
 });
 
+// Кнопки в заголовке и вид окна
+ipcMain.handle('win', (e, what) => {
+  if (e.sender !== win?.webContents) return;
+  if (what === 'min') win.minimize();
+  else if (what === 'close') win.close();
+  else if (what === 'full') setFull(!full);
+});
+ipcMain.handle('open-main', () => showWindow());
 ipcMain.handle('connect', () => doConnect());
 ipcMain.handle('disconnect', () => doDisconnect());
 ipcMain.handle('leak-test', () => tunnel.state === 'on' ? health.check() : []);
@@ -658,7 +808,10 @@ app.whenReady().then(async () => {
   tray.on('click', showWindow);
   updateTray('off');
   createWindow();
-  if (process.argv.includes('--hidden')) win.hide();
+  if (!process.argv.includes('--hidden')) win.once('ready-to-show', () => win.show());
+  openWidget();
+  screen.on('display-metrics-changed', fitWindow);
+  screen.on('display-removed', () => { fitWindow(); openWidget(); });
 
   if (!(await firewall.isAdmin())) {
     dialog.showErrorBox('S Tunnel', 'Нужны права администратора (TUN-адаптер и брандмауэр). Запустите приложение от имени администратора.');
@@ -673,7 +826,10 @@ app.whenReady().then(async () => {
   afterUpdateReconnect = afterUpdate;
   if (afterUpdate) tunnel.log(`Обновлено до версии ${app.getVersion()}. Переподключаюсь…`);
   if (s.mode !== 'bypass' && (s.autoConnect || afterUpdate) && s.host) doConnect().catch(() => {});
-  else tz.restore().catch(() => {}); // остался пояс прокси после сбоя — возвращаем ваш
+  else {
+    tz.restore().catch(() => {}); // остался пояс прокси после сбоя — возвращаем ваш
+    findOwnPlace();
+  }
   updater.start();
 });
 

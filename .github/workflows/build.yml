@@ -37,7 +37,10 @@ jobs:
           ./bin/sing-box.exe version
 
       - name: Leak-check scenarios
-        run: node test/checks.test.js
+        run: |
+          node test/checks.test.js
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          node test/tunnel.test.js
 
       - name: Validate generated configs with real sing-box
         shell: pwsh
@@ -53,6 +56,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           ./bin/sing-box.exe check -c sb-test-fakeip-excl.json
           if ($LASTEXITCODE -ne 0) { exit 1 }
+          ./bin/sing-box.exe check -c sb-test-api.json
+          if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - run: npm install --no-audit --no-fund
 
@@ -65,6 +70,7 @@ jobs:
           path: |
             dist/*.exe
             dist/latest.yml
+            dist/beta.yml
 
       - name: Is this a new version?
         id: ver
@@ -74,6 +80,8 @@ jobs:
         run: |
           $v = (Get-Content package.json -Raw | ConvertFrom-Json).version
           "version=$v" >> $env:GITHUB_OUTPUT
+          # Версия с дефисом (0.20.0-beta.1) — пробная: «Latest» и обновление у всех остаются на стабильной
+          "pre=$($v.Contains('-').ToString().ToLower())" >> $env:GITHUB_OUTPUT
           gh release view "v$v" --repo $env:GITHUB_REPOSITORY *> $null
           if ($LASTEXITCODE -eq 0) { "new=false" >> $env:GITHUB_OUTPUT; Write-Host "v$v already released" }
           else { "new=true" >> $env:GITHUB_OUTPUT; Write-Host "New version v$v" }
@@ -87,7 +95,10 @@ jobs:
           name: S Tunnel ${{ steps.ver.outputs.version }}
           target_commitish: ${{ github.sha }}
           body_path: CHANGELOG-latest.md
+          prerelease: ${{ steps.ver.outputs.pre }}
+          make_latest: ${{ steps.ver.outputs.pre == 'true' && 'false' || 'true' }}
           files: |
             dist/*.exe
             dist/*.exe.blockmap
             dist/latest.yml
+            dist/beta.yml

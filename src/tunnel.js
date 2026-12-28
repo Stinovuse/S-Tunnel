@@ -99,6 +99,22 @@ class Tunnel extends EventEmitter {
 
   log(line) { this.emit('log', line); }
 
+  /** Этап подключения: 0 — закрываю прямой выход, 1 — поднимаю туннель, 2 — проверяю. */
+  setPhase(n) { this.phase = n; this.emit('phase', n); }
+
+  /** Программы, у которых сейчас открыты соединения в туннеле: [{path, direct}]. Адреса сайтов не читаются. */
+  async programs() {
+    if (this.state !== 'on' || !this.api) return [];
+    const r = await fetch(`http://127.0.0.1:${this.api.port}/connections`, { headers: { Authorization: `Bearer ${this.api.secret}` }, signal: AbortSignal.timeout(3000) });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const out = new Map();
+    for (const c of (await r.json()).connections || []) {
+      const p = String((c.metadata && c.metadata.processPath) || '').replace(/ \([^()\\/]*\)$/, ''); // «…\app.exe (имя пользователя)»
+      if (p) out.set(p.toLowerCase(), { path: p, direct: (c.chains || []).includes('direct') });
+    }
+    return [...out.values()];
+  }
+
   async resolveProxy(s) {
     if (net.isIP(s.host)) return s.host;
     try {
@@ -117,9 +133,16 @@ class Tunnel extends EventEmitter {
   }
 
   /** @param {{force?:boolean}} [opts]  force: переподключиться при уже включённом туннеле (kill switch не снимается) */
-  async connect(settings, opts = {}) {
-    if (this.state === 'connecting') return;
-    if (this.state === 'on' && !opts.force) return;
+  connect(settings, opts = {}) {
+    if (this.state === 'connecting' || this._disconnecting) return Promise.resolve();
+    if (this.state === 'on' && !opts.force) return Promise.resolve();
+    // отключение ждёт, пока начатое подключение остановится: иначе оно могло бы включить
+    // kill switch или ядро уже после отключения
+    this._connecting = this._connect(settings).finally(() => { this._connecting = null; });
+    return this._connecting;
+  }
+
+  async _connect(settings) {
     session.end();
     this.gen += 1;
     this.killCore();
@@ -128,7 +151,10 @@ class Tunnel extends EventEmitter {
     this.restarts = 0;
     this.leakResults = [];
     this.lastError = '';
+    let gen = this.gen;
+    const alive = () => { if (this.gen !== gen) throw Object.assign(new Error('подключение отменено'), { cancelled: true }); };
     this.setState('connecting');
+    this.setPhase(0);
     const t0 = Date.now();
     // замер каждого шага — в журнал, чтобы было видно, что тормозит
     const times = [];
@@ -136,6 +162,7 @@ class Tunnel extends EventEmitter {
     try {
       if (!fs.existsSync(this.corePath)) throw new Error(`Не найдено ядро: ${this.corePath}`);
       const [proxyIp, ksActive] = await step('адрес прокси', Promise.all([this.resolveProxy(settings), firewall.isActive()]));
+      alive();
       this.emit('resolved', proxyIp);
 
       // Запоминаем реальный IP до подключения (только чтобы сравнить в проверках; не показывается и никуда не отправляется)
@@ -149,6 +176,7 @@ class Tunnel extends EventEmitter {
         this.prints.add(this.real.realIPv6);
       }
 
+      alive();
       session.begin(); // с этого момента запросы проверок принадлежат этому подключению
       this.log('Включаю kill switch (Windows Firewall)…');
       // правила брандмауэра и очистка старых адресов туннеля — одновременно
@@ -164,16 +192,24 @@ class Tunnel extends EventEmitter {
       const ksLine = String(ksOut || '').split(/\r?\n/).filter(Boolean).pop() || '';
       if (ksLine.startsWith('ok: ')) this.log(`Kill switch: ${ksLine.slice(4)}`);
 
+      alive();
+      this.setPhase(1);
+
+      const api = await freePort().then((port) => ({ port, secret: crypto.randomBytes(24).toString('hex') })).catch(() => null);
+      this.api = api; // список программ в туннеле: только с этого компьютера и только с паролем
       const makeCfg = (st) => JSON.stringify(buildConfig({
         proxyIp, port: settings.port, protocol: settings.protocol, sni: net.isIP(settings.host) ? '' : settings.host,
         username: settings.username, password: settings.password,
         allowLan: settings.allowLan, dnsServer: settings.dnsServer, excluded: settings.excludedApps || [],
-        fakeIp: settings.fakeIp !== false, cacheFile: FAKEIP_DB, stack: st,
+        fakeIp: settings.fakeIp !== false, cacheFile: FAKEIP_DB, stack: st, api,
       }), null, 2);
       this.cfgJson = makeCfg(stack); // только в памяти
 
       await step('очистка адаптера', cleanup);
+      alive();
       await step('запуск ядра', this.spawnCore());
+      alive();
+      this.setPhase(2);
       this.proxyIp = proxyIp;
       // Сброс старых соединений и часовой пояс прокси — одновременно, ДО статуса «включено»:
       // приложения «Только через S Tunnel» получат сеть, только когда монитор проверит ВСЕ пункты
@@ -182,15 +218,18 @@ class Tunnel extends EventEmitter {
         this.afterConnect ? step('часовой пояс', this.afterConnect().catch((e) => this.log(`После подключения: ${e.message}`))) : null,
         stack === 'mixed' ? step('проверка стека', probeTcp()) : true,
       ]);
+      alive();
       if (!stackOk) {
         // Стек mixed не пропустил соединение — пробуем совместимый gVisor
         this.log('Быстрый сетевой стек (mixed) не пропускает соединения — переключаюсь на совместимый (gVisor)…');
         stack = 'gvisor';
         this.gen += 1; // старое ядро останавливаем намеренно — это не сбой
+        gen = this.gen;
         const old = this.proc;
         const exited = old ? new Promise((r) => { old.once('exit', r); setTimeout(r, 5000); }) : null;
         this.killCore();
         await exited; // адаптер освобождается только после выхода старого ядра
+        alive();
         this.cfgJson = makeCfg(stack);
         await step('ядро (gVisor)', this.startCore());
         if (await probeTcp()) {
@@ -200,11 +239,13 @@ class Tunnel extends EventEmitter {
           this.log('Соединения не проходят и с gVisor — похоже, не отвечает сам прокси.');
         }
       }
+      alive();
       this.stack = stack;
       this.connectedAt = Date.now();
       this.log(`Туннель поднят за ${((Date.now() - t0) / 1000).toFixed(1)} с (${times.join(' с, ')} с), проверяю защиту…`);
       this.setState('on');
     } catch (e) {
+      if (e.cancelled || this.gen !== gen) { this.log('Подключение отменено'); return; }
       this.log(`Ошибка: ${e.message}`);
       this.killCore();
       // kill switch оставляем включённым: лучше без интернета, чем с утечкой
@@ -355,6 +396,8 @@ class Tunnel extends EventEmitter {
     this.stopping = true;
     this.gen += 1;
     this.killCore();
+    if (this._connecting) await this._connecting.catch(() => {});
+    this.killCore();
     if (this.beforeRestore) {
       try { await this.beforeRestore(); } catch (e) { this.log(`Защита программ: ${e.message}`); }
     }
@@ -368,6 +411,14 @@ class Tunnel extends EventEmitter {
     }
     this.setState('off', { lastError: '' });
   }
+}
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.on('error', reject);
+    s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
+  });
 }
 
 function explainFatal(f) {

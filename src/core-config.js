@@ -34,6 +34,7 @@ const PRIVATE_RANGES = [
  * @param {Array<{type:'dir'|'exe'|'pkg', path:string}>} [o.excluded]  приложения-исключения: идут напрямую
  * @param {boolean} [o.fakeIp]     FakeIP: DNS отвечает мгновенно служебным адресом, имя сайта резолвит прокси
  * @param {string}  [o.cacheFile]  где хранить таблицу FakeIP (переживает переподключения)
+ * @param {{port:number, secret:string}} [o.api]  список соединений ядра для главного экрана (127.0.0.1, с паролем)
  * @param {'mixed'|'gvisor'} [o.stack]  сетевой стек TUN: mixed — TCP стеком Windows (быстрее), gvisor — совместимый
  */
 // Служебные домены проверок: им нужен настоящий DNS-ответ (иначе проверка DNS увидит FakeIP)
@@ -118,6 +119,10 @@ function buildConfig(o) {
     ];
   }
 
+  const experimental = {
+    ...(o.fakeIp && o.cacheFile ? { cache_file: { enabled: true, path: o.cacheFile, store_fakeip: true } } : {}),
+    ...(o.api ? { clash_api: { external_controller: `127.0.0.1:${o.api.port}`, secret: o.api.secret } } : {}),
+  };
   return {
     log: { level: o.logLevel || 'info', timestamp: true },
     dns,
@@ -125,13 +130,13 @@ function buildConfig(o) {
     outbounds: excl.length ? [proxy, { type: 'direct', tag: 'direct' }] : [proxy],
     route: {
       auto_detect_interface: true, // сокеты самого ядра привязаны к физ. адаптеру — без петли
-      ...(excl.length ? { find_process: true } : {}),
+      ...(excl.length || o.api ? { find_process: true } : {}),
       // прямой выход по имени сайта (исключения) — адрес узнаём тем же DoH через прокси
       ...(excl.length ? { default_domain_resolver: 'doh' } : {}),
       rules,
       final: 'proxy',
     },
-    ...(o.fakeIp && o.cacheFile ? { experimental: { cache_file: { enabled: true, path: o.cacheFile, store_fakeip: true } } } : {}),
+    ...(Object.keys(experimental).length ? { experimental } : {}),
   };
 }
 

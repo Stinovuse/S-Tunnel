@@ -47,19 +47,25 @@ const url = 'https://github.com/x/y/releases/download/1/a.zip';
 
   if (process.platform !== 'win32') { console.log(' --  права на папки проверяются только в Windows'); return; }
   const protect = require('../src/protect');
-  const run = (c, a) => execFileSync(c, a, { encoding: 'utf8' });
+  const run = (c, a) => execFileSync(c, a, { encoding: 'utf8', timeout: 60000 });
   const root = path.join(process.env.ProgramData, `st-test-${process.pid}`);
   const user = 'st_plain', pass = `Aa1!${crypto.randomBytes(8).toString('hex')}`;
   run('net.exe', ['user', user, pass, '/add', '/y']);
-  // от имени обычного пользователя, без прав администратора
-  const asUser = (script) => run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
-$c = New-Object Management.Automation.PSCredential('.\\${user}', (ConvertTo-SecureString '${pass}' -AsPlainText -Force))
-$p = Start-Process powershell.exe -Credential $c -WorkingDirectory C:\\Windows -WindowStyle Hidden -PassThru -Wait -ArgumentList '-NoProfile -NonInteractive -EncodedCommand ${Buffer.from(script, 'utf16le').toString('base64')}'
-$p.ExitCode`]).trim();
+  // от имени обычного пользователя, без прав администратора; ответ: 'can' — получилось, 'cannot' — Windows не дала
+  const asUser = (script) => run('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(`
+$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
+Add-Type -Namespace St -Name Logon -MemberDefinition '[DllImport("advapi32.dll", SetLastError=true, CharSet=CharSet.Unicode)] public static extern bool LogonUserW(string u, string d, string p, int t, int v, out IntPtr h);'
+$h = [IntPtr]::Zero
+if (-not [St.Logon]::LogonUserW('${user}', '.', '${pass}', 2, 0, [ref]$h)) { throw 'вход тестового пользователя не удался' }
+$acl0 = New-Object Security.AccessControl.FileSecurity
+$utf = [Text.Encoding]::ASCII
+$ctx = [Security.Principal.WindowsIdentity]::Impersonate($h)
+try { ${script}; $r = 'can' } catch { $r = 'cannot'; $why = $_.Exception.GetBaseException().GetType().Name } finally { $ctx.Undo() }
+"$r $why"`, 'utf16le').toString('base64')]).trim();
   try {
     assert.strictEqual(await protect.check(root), 'none');
     // обычный пользователь сам создал папку и подложил файл
-    assert.strictEqual(asUser(`$ErrorActionPreference='Stop'; New-Item -ItemType Directory '${root}\\zapret' -Force; Set-Content '${root}\\zapret\\winws.exe' 'evil'; exit 7`), '7');
+    assert.strictEqual(asUser(`[void][IO.Directory]::CreateDirectory('${root}\\zapret'); [IO.File]::WriteAllText('${root}\\zapret\\winws.exe', 'evil')`), 'can');
     assert.ok(fs.existsSync(path.join(root, 'zapret', 'winws.exe')));
     assert.strictEqual(await protect.check(root), 'open');
     // одного списка прав мало: владелец остался прежним
@@ -73,10 +79,10 @@ $p.ExitCode`]).trim();
     assert.strictEqual(await protect.check(root), 'ok');
     // администратор пишет, обычный пользователь — нет: ни новый файл, ни замена, ни смена прав
     fs.writeFileSync(path.join(root, 'tool.exe'), 'good');
-    const cant = (cmd) => assert.strictEqual(asUser(`$ErrorActionPreference='Stop'; try { ${cmd}; exit 7 } catch { exit 3 }`), '3', cmd);
-    cant(`Set-Content '${root}\\new.exe' 'evil'`); cant(`Set-Content '${root}\\tool.exe' 'evil'`); cant(`Remove-Item '${root}\\tool.exe'`); cant(`Rename-Item '${root}' 'st-moved'`);
-    cant(`$a = Get-Acl '${root}\\tool.exe'; $a.SetAccessRuleProtection($false, $false); [IO.File]::SetAccessControl('${root}\\tool.exe', $a)`);
-    assert.strictEqual(asUser(`try { Get-Content '${root}\\tool.exe' -ErrorAction Stop; exit 7 } catch { exit 3 }`), '7');
+    const cant = (cmd) => assert.strictEqual(asUser(cmd), 'cannot UnauthorizedAccessException', cmd);
+    cant(`[IO.File]::WriteAllText('${root}\\new.exe', 'evil')`); cant(`[IO.File]::WriteAllText('${root}\\tool.exe', 'evil')`); cant(`[IO.File]::Delete('${root}\\tool.exe')`); cant(`[IO.Directory]::Move('${root}', '${root}-moved')`);
+    cant(`$acl0.SetAccessRuleProtection($false, $false); [IO.File]::SetAccessControl('${root}\\tool.exe', $acl0)`);
+    assert.strictEqual(asUser(`[void][IO.File]::ReadAllText('${root}\\tool.exe')`), 'can');
     console.log(' ok  папка утилит: чужое удалено, обычная программа не может ничего изменить');
     // папка-ссылка вместо папки
     fs.rmSync(root, { recursive: true, force: true }); fs.symlinkSync(safe, root, 'junction');
@@ -84,10 +90,10 @@ $p.ExitCode`]).trim();
     assert.strictEqual(await protect.check(root), 'ok'); assert.ok(fs.existsSync(path.join(safe, 'keep.txt')));
     fs.rmSync(root, { recursive: true, force: true });
     // папка состояния: файлы остаются, доступ чужой программы — нет
-    asUser(`New-Item -ItemType Directory '${root}'; Set-Content '${root}\\killswitch.json' '{}'`);
+    asUser(`[void][IO.Directory]::CreateDirectory('${root}'); [IO.File]::WriteAllText('${root}\\killswitch.json', '{}')`);
     await protect.lockState(root);
     assert.strictEqual(await protect.check(root), 'ok'); assert.ok(fs.existsSync(path.join(root, 'killswitch.json')));
-    cant(`Set-Content '${root}\\killswitch.json' 'evil'`); cant(`Get-Content '${root}\\killswitch.json'`);
+    cant(`[IO.File]::WriteAllText('${root}\\killswitch.json', 'evil')`); cant(`[void][IO.File]::ReadAllText('${root}\\killswitch.json')`);
     console.log(' ok  папка состояния: файлы сохранены, доступ закрыт');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

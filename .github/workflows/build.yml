@@ -40,6 +40,7 @@ jobs:
           ./bin/sing-box.exe version
 
       - name: Leak-check scenarios
+        timeout-minutes: 8
         run: |
           node test/checks.test.js
           if ($LASTEXITCODE -ne 0) { exit 1 }

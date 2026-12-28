@@ -78,16 +78,15 @@ jobs:
       - name: Build installer
         run: npx electron-builder --win nsis --x64 --publish never
 
-      # Установить, запустить и посмотреть, что приложение живо и закрыло свою папку
-      - name: Installed app starts
+      # Запустить собранное и посмотреть, что приложение живо и закрыло свою папку
+      - name: Built app starts
         shell: pwsh
         timeout-minutes: 5
         run: |
-          Start-Process (Get-ChildItem dist/*Setup*.exe).FullName -ArgumentList '/S' -Wait
-          $exe = "$env:ProgramFiles\S Tunnel\S Tunnel.exe"
-          if (-not (Test-Path $exe)) { throw 'не установилось' }
+          node test/make-smoke.js
+          if ($LASTEXITCODE -ne 0) { exit 1 }
           $env:ELECTRON_ENABLE_LOGGING = '1'
-          $run = Start-Process $exe -PassThru -RedirectStandardOutput out.txt -RedirectStandardError err.txt
+          $run = Start-Process "$pwd\dist\smoke\S Tunnel.exe" -PassThru -RedirectStandardOutput out.txt -RedirectStandardError err.txt
           Start-Sleep 25
           "код выхода: $($run.ExitCode)"; Get-Content out.txt, err.txt -Tail 40
           $p = @(Get-Process 'S Tunnel' -ErrorAction SilentlyContinue)

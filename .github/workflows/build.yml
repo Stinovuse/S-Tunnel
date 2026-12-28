@@ -86,8 +86,10 @@ jobs:
           Start-Process (Get-ChildItem dist/*Setup*.exe).FullName -ArgumentList '/S' -Wait
           $exe = "$env:ProgramFiles\S Tunnel\S Tunnel.exe"
           if (-not (Test-Path $exe)) { throw 'не установилось' }
-          Start-Process $exe
+          $env:ELECTRON_ENABLE_LOGGING = '1'
+          $run = Start-Process $exe -PassThru -RedirectStandardOutput out.txt -RedirectStandardError err.txt
           Start-Sleep 25
+          "код выхода: $($run.ExitCode)"; Get-Content out.txt, err.txt -Tail 40
           $p = @(Get-Process 'S Tunnel' -ErrorAction SilentlyContinue)
           "процессов: $($p.Count), окно: $(($p | Where-Object MainWindowTitle).MainWindowTitle)"
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -99,6 +101,7 @@ jobs:
           $p | Stop-Process -Force
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
         with:
           name: S-Tunnel-Setup
           path: |

@@ -1,7 +1,7 @@
 ﻿# Независимая проверка S Tunnel. Запускать ТОЛЬКО в виртуальной машине: останавливает ядро и программу, отключает сеть.
 # Пакеты записываются на сетевой карте встроенной в Windows программой pktmon. Мимо прокси не должно уйти ничего.
 # Адрес прокси в отчёт не попадает.
-param([ValidateSet('run', 'off')][string]$Mode = 'run', [string]$Name = '')
+param([ValidateSet('run', 'off', 'update')][string]$Mode = 'run', [string]$Name = '')
 $ErrorActionPreference = 'Continue'; $ProgressPreference = 'SilentlyContinue'
 if ((Get-CimInstance Win32_ComputerSystem).Model -notmatch 'Virtual') { Write-Host 'Это не виртуальная машина, проверка не запущена.'; return }
 $dir = 'C:\st-check'; New-Item -ItemType Directory -Force $dir | Out-Null
@@ -107,7 +107,7 @@ function Watch-Leak([string]$title, [scriptblock]$action, [int]$sec) {
 $ver = (Get-Item 'C:\Program Files\S Tunnel\S Tunnel.exe' -ErrorAction SilentlyContinue).VersionInfo.ProductVersion
 Say "S Tunnel $ver, Windows $([Environment]::OSVersion.Version), $(Get-Date -Format 'dd.MM HH:mm'), режим: $Mode" 'White'
 
-if ($Mode -eq 'run') {
+if ($Mode -ne 'off') {
   $c = Core
   if (-not $c) { Say 'Туннель выключен. Подключитесь и запустите ещё раз.' 'Red'; return }
   $script:proxy = Get-NetTCPConnection -OwningProcess $c.Id -ErrorAction SilentlyContinue | Where-Object { -not (IsLocal $_.RemoteAddress) -and $_.RemoteAddress -notin '0.0.0.0', '::' -and $_.LocalAddress -eq $ip4 } | Group-Object RemoteAddress | Sort-Object Count -Descending | Select-Object -First 1 -ExpandProperty Name
@@ -116,6 +116,25 @@ if ($Mode -eq 'run') {
   $seen = Online
   Verdict ($seen -ne '') $(if ($seen) { "интернет работает, сайты видят $(if ($seen -eq $script:proxy) { 'адрес прокси' } else { 'другой адрес, не адрес сервера прокси' })" } else { 'интернет через туннель не отвечает' })
 
+  if ($Mode -eq 'update') {
+    # обновление запускают руками в окне S Tunnel, пока идёт запись
+    Watch-Leak "Обновление из самой программы (сейчас $ver)" {
+      Write-Host '  Нажмите в S Tunnel «Установить». Жду новую версию до 5 минут...' -ForegroundColor Yellow
+      $exe = 'C:\Program Files\S Tunnel\S Tunnel.exe'; $was = (Get-Item $exe).LastWriteTimeUtc; $t = $null; $new = ''; $open = 0; $back = 0
+      for ($i = 0; $i -lt 300 -and -not $back; $i++) {
+        Start-Sleep 1
+        if (-not $t -and -not (Get-Process 'S Tunnel' -ErrorAction SilentlyContinue)) { $t = Get-Date }
+        if (-not $t) { continue }
+        $ip = Online 3
+        if ($ip -and $ip -ne $script:proxy) { $open++ }
+        if ($ip -eq $script:proxy -and (Get-Process 'S Tunnel' -ErrorAction SilentlyContinue)) { $back = [int]((Get-Date) - $t).TotalSeconds }
+      }
+      $f = Get-Item $exe -ErrorAction SilentlyContinue
+      if (-not $t) { 'S Tunnel за 5 минут не закрылся: обновление не началось' }
+      else { "файлы заменены: $(if ($f -and $f.LastWriteTimeUtc -ne $was) { 'да' } else { 'НЕТ' }); туннель вернулся $(if ($back) { "сам через $back с" } else { 'НЕ САМ' }); сайты видели другой IP: $open раз" }
+    } 5
+  }
+  else {
   Watch-Leak '1. Обычная работа, 25 с' { } 22
   Watch-Leak '2. Ядро аварийно остановлено' {
     $t = Get-Date; Stop-Process -Id (Core).Id -Force; $back = 0
@@ -132,6 +151,7 @@ if ($Mode -eq 'run') {
     $on = Online 5
     "ядро: $(if (Core) { 'работает' } else { 'остановлено' }); интернет: $(if (-not $on) { 'закрыт' } elseif ($on -eq $script:proxy) { 'идёт через прокси' } else { 'ОТКРЫТ с другим адресом' })"
   } 5
+  }
 }
 else {
   # после «Отключить» всё должно вернуться

@@ -47,8 +47,8 @@ class HealthMonitor extends EventEmitter {
       if (st.state !== 'on') {
         this.verified = false;
         this.pending = false;
-        const why = { off: 'туннель выключен', connecting: 'идёт подключение', broken: 'туннель оборвался', error: 'ошибка туннеля' }[st.state] || st.state;
-        this.set([why], st.state === 'broken' || st.state === 'error');
+        const why = { off: 'туннель выключен', connecting: 'идёт подключение', broken: 'туннель оборвался', error: st.lastError || 'ошибка туннеля' }[st.state] || st.state;
+        this.set([why], st.state === 'broken' || (st.state === 'error' && !(st.tries > 1))); // о повторных попытках не напоминаем
       }
     });
   }

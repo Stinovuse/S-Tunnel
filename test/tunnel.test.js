@@ -42,14 +42,15 @@ async function dead({ reach, answers, left = false, stack = false, text, retry }
   const t = new Tunnel({ corePath: __filename, workDir: fs.mkdtempSync(path.join(os.tmpdir(), 'st-')) });
   let core = 0, retried = 0;
   t.on('log', () => {}); t.on('retry', () => retried++);
-  t.spawnCore = async () => { core++; }; t.killCore = () => {}; t.resetOldConnections = () => slow();
+  let crashed = 0; t.onCrash = () => { crashed++; }; // остановка ядра видна так же, как в spawnCore
+  t.spawnCore = async () => { core++; t.proc = { g: t.gen }; }; t.killCore = () => { const p = t.proc; t.proc = null; if (p) setImmediate(() => { if (!t.stopping && p.g === t.gen) t.onCrash(); }); }; t.resetOldConnections = () => slow();
   t.reach = () => slow(reach); t.proxyAnswers = () => slow(answers); t.probe = () => slow(false);
   const real = setTimeout; const delays = [];
   global.setTimeout = (f, ms, ...a) => { if (ms >= 10000) { delays.push(ms); return real(f, 30, ...a); } return real(f, ms, ...a); };
   await t.connect({ host: '203.0.113.5', port: 1080, protocol: 'socks5', fastStack: stack });
   assert.strictEqual(t.state, 'error'); assert.match(t.lastError, text); assert.ok(ks, 'интернет должен остаться закрытым'); assert.strictEqual(t.snapshot().closed, true);
   if (reach === false && !left) assert.strictEqual(core, 0, 'ядро запускать незачем');
-  await wait(80); assert.strictEqual(retried, retry ? 1 : 0); if (retry) assert.deepStrictEqual(delays, [10000]);
+  await wait(80); assert.strictEqual(crashed, 0, 'остановку ядра приняли за сбой'); assert.strictEqual(retried, retry ? 1 : 0); if (retry) assert.deepStrictEqual(delays, [10000]);
   if (retry) { await t.connect({ host: '203.0.113.5', port: 1080, protocol: 'socks5', fastStack: stack }); await t.disconnect(); await wait(80); assert.strictEqual(retried, 1, 'после отключения повторов нет'); assert.strictEqual(t.state, 'off'); assert.ok(!ks); }
   global.setTimeout = real;
 }

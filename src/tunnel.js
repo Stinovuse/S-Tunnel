@@ -108,6 +108,7 @@ class Tunnel extends EventEmitter {
       leakResults: this.leakResults,
       leakCheckedAt: this.leakCheckedAt || 0,
       closed: this.closed,
+      tries: this.deadTries,
     };
   }
 
@@ -290,14 +291,16 @@ class Tunnel extends EventEmitter {
     } catch (e) {
       if (e.cancelled || this.gen !== gen) { this.log('Подключение отменено'); return; }
       this.log(`Ошибка: ${e.message}`);
+      this.gen += 1; gen = this.gen; // ядро останавливаем сами: это не сбой, перезапускать его не нужно
       this.killCore();
       // kill switch оставляем включённым: лучше без интернета, чем с утечкой
       const closed = await firewall.isActive().catch(() => false);
       if (this.gen !== gen) return;
+      if (e.dead) this.deadTries += 1;
       this.setState('error', { lastError: e.dead ? `${e.message}, пробую снова` : e.message, closed });
       // Прокси может вернуться, а сеть — появиться: повторяем сами, пока подключение не отменили
       if (e.dead) {
-        this.deadTries += 1;
+        this.log(`Попробую снова через ${Math.min(60, 10 * this.deadTries)} с. Интернет ${closed ? 'закрыт, утечки нет' : 'открыт без прокси'}`);
         setTimeout(() => { if (this.gen === gen && this.state === 'error') this.emit('retry'); }, Math.min(60, 10 * this.deadTries) * 1000).unref();
       }
     }

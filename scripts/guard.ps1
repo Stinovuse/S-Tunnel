@@ -54,7 +54,11 @@ function Read-Apps {
   try { return @((Get-Content -Raw -LiteralPath $AppsFile -Encoding UTF8 | ConvertFrom-Json).apps) } catch { return @() }
 }
 
+# «C:\PROGRA~1\...» и «C:\Program Files\...» — одна программа: Windows сравнивает полные имена
+function Get-LongPath([string]$path) { if ($path -notmatch '~') { return $path }; try { [IO.Path]::GetFullPath($path) } catch { $path } }
+
 function Add-Exe($t, [string]$path) {
+  $path = Get-LongPath $path
   $leaf = [IO.Path]::GetFileName($path).ToLower()
   if ($Forbidden -contains $leaf) { return }
   if ($path.ToLower().StartsWith($env:SystemRoot.ToLower() + '\')) { return }
@@ -62,6 +66,7 @@ function Add-Exe($t, [string]$path) {
 }
 
 function Add-Folder($t, [string]$folder) {
+  $folder = Get-LongPath $folder
   $t.dirs += $folder.ToLower().TrimEnd('\')
   Get-ChildItem -LiteralPath $folder -Recurse -Filter *.exe -File -ErrorAction SilentlyContinue |
     Select-Object -First 400 | ForEach-Object { Add-Exe $t $_.FullName }

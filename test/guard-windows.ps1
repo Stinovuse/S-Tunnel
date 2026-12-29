@@ -3,6 +3,7 @@
 $ErrorActionPreference = 'Stop'; $url = 'http://1.1.1.1/cdn-cgi/trace'
 $base = Join-Path $env:TEMP ('st-guard-' + [guid]::NewGuid().ToString('N')); $dir = Join-Path $base 'STunnel'; New-Item -ItemType Directory -Force $dir | Out-Null
 $exe = Join-Path $base 'in.exe'; Copy-Item "$env:SystemRoot\System32\curl.exe" $exe
+Write-Host "     путь: $exe -> $([IO.Path]::GetFullPath($exe))"
 function Code($e) { $global:LASTEXITCODE = -1; $r = & $e -s -o NUL -m 6 -w '%{http_code}' $url 2>$null; "$r/$LASTEXITCODE" }
 function Need($ok, $what) { if (-not $ok) { if (Test-Path "$dir\guard-events.log") { Get-Content "$dir\guard-events.log" -Encoding UTF8 | Write-Host } else { Write-Host 'журнала сторожа нет' }; throw $what }; Write-Host " ok  $what" }
 Need ((Code $exe) -match '^[1-5]') 'без защиты программа выходит в сеть'

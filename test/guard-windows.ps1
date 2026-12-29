@@ -5,7 +5,7 @@ $base = Join-Path $env:TEMP ('st-guard-' + [guid]::NewGuid().ToString('N')); $di
 $exe = Join-Path $base 'in.exe'; Copy-Item "$env:SystemRoot\System32\curl.exe" $exe
 function Code($e) { $global:LASTEXITCODE = -1; $r = & $e -s -o NUL -m 6 -w '%{http_code}' $url 2>$null; "$r/$LASTEXITCODE" }
 function Need($ok, $what) { if (-not $ok) { Get-Content "$dir\guard-events.log" -ErrorAction SilentlyContinue | Write-Host; throw $what }; Write-Host " ok  $what" }
-Need ((Code $exe) -match '^200') 'без защиты программа выходит в сеть'
+Need ((Code $exe) -match '^[1-5]') 'без защиты программа выходит в сеть'
 @{ apps = @(@{ type = 'exe'; path = $exe; name = 'in' }) } | ConvertTo-Json -Depth 4 | Set-Content "$dir\apps.json" -Encoding UTF8
 $old = $env:ProgramData; $env:ProgramData = $base
 $g = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Resolve-Path "$PSScriptRoot\..\scripts\guard.ps1").Path
@@ -13,19 +13,19 @@ $env:ProgramData = $old
 try {
   for ($i = 0; $i -lt 60 -and -not (Select-String -Path "$dir\guard-events.log" -Pattern "filters`t1" -Quiet -ErrorAction SilentlyContinue); $i++) { Start-Sleep 1 }
   Need ($i -lt 60) "фильтры встали за $i с"
-  Need ((Code 'curl.exe') -match '^200') 'другие программы не затронуты'
+  Need ((Code 'curl.exe') -match '^[1-5]') 'другие программы не затронуты'
   foreach ($c in @('state', 'off'), @('reset')) {
     if ($c[0] -eq 'reset') { & netsh.exe advfirewall reset | Out-Null } else { & netsh.exe advfirewall set allprofiles state off | Out-Null }
     $r = 1..6 | ForEach-Object { Code $exe }
-    Need (-not ($r -match '^200')) "брандмауэр $($c -join ' '): программа закрыта ($($r -join ' '))"
+    Need (-not ($r -match '^[1-5]')) "брандмауэр $($c -join ' '): программа закрыта ($($r -join ' '))"
     # код 7 — соединение запретила Windows, а не сторож успел закрыть программу
     Need (@($r -match '/7$').Count -gt 0) 'соединение запрещено фильтром'
   }
   # убрали из списка — снова работает
   '{"apps":[]}' | Set-Content "$dir\apps.json" -Encoding UTF8; Start-Sleep 12
-  Need ((Code $exe) -match '^200') 'убрали из списка: интернет вернулся'
+  Need ((Code $exe) -match '^[1-5]') 'убрали из списка: интернет вернулся'
   @{ apps = @(@{ type = 'exe'; path = $exe; name = 'in' }) } | ConvertTo-Json -Depth 4 | Set-Content "$dir\apps.json" -Encoding UTF8; Start-Sleep 12
-  Need (-not ((Code $exe) -match '^200')) 'вернули в список: закрыта'
+  Need (-not ((Code $exe) -match '^[1-5]')) 'вернули в список: закрыта'
 } finally { Stop-Process -Id $g.Id -Force -ErrorAction SilentlyContinue; Start-Sleep 2; & netsh.exe advfirewall set allprofiles state on | Out-Null; Get-NetFirewallRule -Group STunnelOnly, STunnelLock -ErrorAction SilentlyContinue | Remove-NetFirewallRule }
-Need ((Code $exe) -match '^200') 'сторож остановлен: фильтры Windows убрала сама'
+Need ((Code $exe) -match '^[1-5]') 'сторож остановлен: фильтры Windows убрала сама'
 exit 0

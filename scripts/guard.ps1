@@ -209,6 +209,23 @@ public static class StGuardLock {
       string r = b.ToString(); return r.StartsWith(@"\\?\UNC\") ? @"\\" + r.Substring(8) : r.StartsWith(@"\\?\") ? r.Substring(4) : r;
     } finally { CloseHandle(h); }
   }
+  // Новые .exe в защищаемых папках: фильтр нужен раньше, чем программу запустят
+  static readonly System.Collections.Generic.Dictionary<string, System.IO.FileSystemWatcher> watch = new System.Collections.Generic.Dictionary<string, System.IO.FileSystemWatcher>();
+  public static volatile bool Changed;
+  public static void Watch(string[] keys) { // «папка|маска|1 — с вложенными»
+    var want = new System.Collections.Generic.HashSet<string>(keys);
+    foreach (string k in new System.Collections.Generic.List<string>(watch.Keys)) if (!want.Contains(k)) { watch[k].Dispose(); watch.Remove(k); }
+    foreach (string k in want) {
+      if (watch.ContainsKey(k)) continue;
+      string[] a = k.Split('|');
+      try {
+        var w = new System.IO.FileSystemWatcher(a[0], a[1]); w.IncludeSubdirectories = a[2] == "1"; w.NotifyFilter = System.IO.NotifyFilters.FileName;
+        w.Created += delegate { Changed = true; }; w.Renamed += delegate { Changed = true; };
+        w.Error += delegate { Changed = true; };
+        w.EnableRaisingEvents = true; watch[k] = w;
+      } catch { }
+    }
+  }
   static readonly Guid V4 = new Guid("c38d57d1-05a7-4c33-904f-7fbceee60e82"), V6 = new Guid("4a72393b-319f-44bc-84c3-ba54dcb3b6b4");
   static readonly Guid APP = new Guid("d78e1e87-8644-4ea5-9437-d809ecefc971"), LOCAL = new Guid("d9ee00de-c1ef-4617-bfe3-ffd8f5a08957"), FLAGS = new Guid("632ce23b-5167-435c-86d7-e903684aa80c");
   static IntPtr current; static readonly List<IntPtr> mem = new List<IntPtr>();
@@ -259,6 +276,26 @@ public static class StGuardLock {
 '@
 $WfpKey = ''
 try { Add-Type -TypeDefinition $WfpCode } catch { Log 'error' ('Второй замок: ' + $_.Exception.Message) }
+# Диски, за которыми можно следить: открытая папка на съёмном диске не дала бы его безопасно извлечь
+$Drives = @{}
+function Test-Watchable([string]$path) {
+  if ($path -notmatch '^([a-z]):\\') { return $false }
+  $l = $Matches[1].ToLower()
+  if ("$l`:" -eq $env:SystemDrive.ToLower()) { return $true }
+  if (-not $Drives.ContainsKey($l)) {
+    try { $Drives[$l] = [string](Get-Partition -DriveLetter $l -ErrorAction Stop | Get-Disk -ErrorAction Stop).BusType -notin 'USB', 'SD', 'MMC', '1394', '' } catch { return $false }
+  }
+  return $Drives[$l]
+}
+
+function Watch-Files($t) {
+  try {
+    $keys = @($t.dirs | Where-Object { Test-Watchable $_ } | ForEach-Object { "$_|*.exe|1" })
+    $keys += @($t.exes.Values | Where-Object { Test-Watchable $_ } | ForEach-Object { [IO.Path]::GetDirectoryName($_).ToLower() + '|' + [IO.Path]::GetFileName($_).ToLower() + '|0' })
+    [StGuardLock]::Watch([string[]]@($keys | Where-Object { Test-Path -LiteralPath ($_ -split '\|')[0] } | Select-Object -Unique))
+  } catch {}
+}
+
 function Sync-Wfp($t, [bool]$full) {
   # файла ещё нет (диск подключат позже, программа обновляется) — фильтр для него поставим, как только он появится
   $exes = @($t.exes.Values | Where-Object { Test-Path -LiteralPath $_ } | Sort-Object)
@@ -296,10 +333,19 @@ while ($true) {
       if ($new) {
         $t = $new; $stamp = $s
         Sync-Wfp $t ([bool]$locked)
+        Watch-Files $t
         Sync-Rules $t
         Sync-LockRules $t ([bool]$locked)
         $lastScan = Get-Date
       }
+    } elseif (('StGuardLock' -as [type]) -and [StGuardLock]::Changed) {
+      # появился новый .exe (установка, обновление): фильтр сразу, правила — только если список изменился
+      [StGuardLock]::Changed = $false
+      $new = Get-Targets
+      $same = (@($new.exes.Keys | Sort-Object) -join '|') -eq (@($t.exes.Keys | Sort-Object) -join '|')
+      $t = $new
+      Sync-Wfp $t ([bool]$locked)
+      if (-not $same) { Sync-Rules $t; Sync-LockRules $t ([bool]$locked) }
     }
 
     # Туннель пропал больше чем на 5 секунд -> закрываем выбранные приложения.

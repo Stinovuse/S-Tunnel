@@ -142,7 +142,7 @@ if ($Mode -ne 'off') {
     $rule = 'st-check: разрешить всё'
     foreach ($e in 'C:\Windows\System32\curl.exe', "$PSHOME\powershell.exe", 'C:\Windows\System32\PING.EXE') { New-NetFirewallRule -DisplayName $rule -Direction Outbound -Action Allow -Program $e -Protocol Any | Out-Null }
     # состояние брандмауэра читаем напрямую: командлеты на это тратят секунды
-    function Fw {
+    function LockOk {
       $f = New-Object -ComObject HNetCfg.FwPolicy2
       foreach ($v in 1, 2, 4) { if (-not $f.FirewallEnabled($v) -or $f.DefaultOutboundAction($v) -ne 0) { return $false } }
       @($f.Rules | Where-Object { $_.Grouping -eq 'STunnel' -and $_.Enabled -and $_.Action -eq 0 }).Count -gt 2
@@ -161,10 +161,10 @@ if ($Mode -ne 'off') {
     $q = (Measure-Command { & reg.exe query 'HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy' /s | Out-Null }).TotalMilliseconds; Say "  чтение настроек брандмауэра: $([int]$q) мс"
     try {
       Watch-Leak 'A. Программы со своими разрешающими правилами' { } 20
-      Watch-Leak 'B. Другая программа выключила брандмауэр' { & netsh.exe advfirewall set allprofiles state off | Out-Null; Back 60 { Fw } $false } 3
-      Watch-Leak 'C. Настройки брандмауэра сброшены (netsh advfirewall reset)' { & netsh.exe advfirewall reset | Out-Null; Back 60 { Fw } $false } 3
+      Watch-Leak 'B. Другая программа выключила брандмауэр' { & netsh.exe advfirewall set allprofiles state off | Out-Null; Back 60 { LockOk } $false } 3
+      Watch-Leak 'C. Настройки брандмауэра сброшены (netsh advfirewall reset)' { & netsh.exe advfirewall reset | Out-Null; Back 60 { LockOk } $false } 3
       foreach ($e in 'C:\Windows\System32\curl.exe', "$PSHOME\powershell.exe") { New-NetFirewallRule -DisplayName $rule -Direction Outbound -Action Allow -Program $e -Protocol Any | Out-Null }
-      Watch-Leak 'D. Брандмауэр выключен, и сразу упало ядро' { & netsh.exe advfirewall set allprofiles state off | Out-Null; Stop-Process -Id (Core).Id -Force; $b = Back 60 { Fw } $false; "блокировка: $b; туннель: $(Back 60 { param($ip) $ip -eq $script:proxy })" } 3
+      Watch-Leak 'D. Брандмауэр выключен, и сразу упало ядро' { & netsh.exe advfirewall set allprofiles state off | Out-Null; Stop-Process -Id (Core).Id -Force; $b = Back 60 { LockOk } $false; "блокировка: $b; туннель: $(Back 60 { param($ip) $ip -eq $script:proxy })" } 3
       Watch-Leak 'E. Прокси пропал на 25 с' {
         New-NetFirewallRule -DisplayName 'st-check: нет прокси' -Direction Outbound -Action Block -RemoteAddress $script:proxy | Out-Null
         Start-Sleep 25; Remove-NetFirewallRule -DisplayName 'st-check: нет прокси'; Back 60 { param($ip) $ip -eq $script:proxy } } 3

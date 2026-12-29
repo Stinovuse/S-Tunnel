@@ -1,11 +1,11 @@
 'use strict';
-// Сторож блокировки: раз в секунду смотрит в реестр, на месте ли kill switch, и сразу его возвращает.
+// Сторож блокировки: раз в 3 секунды смотрит в реестр, на месте ли kill switch, и сразу его возвращает.
 // Брандмауэр может выключить или сбросить антивирус, «чистильщик» или другая программа с правами
 // администратора. Полная проверка защиты идёт раз в 30 секунд и занимает время — для этого слишком долго.
 const { spawn } = require('child_process');
 
 const KEY = 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\SharedAccess\\Parameters\\FirewallPolicy';
-const EVERY = 1000;
+const EVERY = 3000;
 const PROFILES = { domainprofile: 'Domain', standardprofile: 'Private', publicprofile: 'Public' };
 
 /**

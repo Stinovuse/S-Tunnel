@@ -100,7 +100,7 @@ function build(d, clean) {
     '',
     '[Состояние]',
     `Туннель: ${STATE[d.state] || 'неизвестно'}`,
-    `Прямой выход закрыт: ${d.closed === null ? 'неизвестно' : yes(d.closed)}`,
+    `Прямой выход закрыт: ${d.closed === null ? 'неизвестно' : yes(d.closed)}, второй замок: ${yes(d.lock)}`,
     ...(d.lastError ? [`Последняя ошибка: ${c(d.lastError)}`] : []),
     ...(d.problems || []).map((p) => `Проблема: ${c(p)}`),
     '',

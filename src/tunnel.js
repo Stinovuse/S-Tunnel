@@ -9,6 +9,7 @@ const net = require('net');
 
 const { buildConfig, supportsUdp } = require('./core-config');
 const firewall = require('./firewall');
+const { NetLock } = require('./wfp');
 const leak = require('./leakcheck');
 const session = require('./session');
 
@@ -74,6 +75,7 @@ class Tunnel extends EventEmitter {
     this.proc = null;
     this.state = 'off'; // off | connecting | on | broken | error
     this.stopping = false;
+    this.lock = new NetLock((l) => this.log(l)); // второй замок, не зависит от брандмауэра Windows
     this.restarts = 0;
     this.deadTries = 0;   // сколько раз подряд не ответил прокси
     this.closed = false;  // после ошибки: закрыт ли прямой выход в интернет
@@ -217,6 +219,7 @@ class Tunnel extends EventEmitter {
       // Стек mixed (TCP — стеком Windows) быстрее; если на этом компьютере он не работает — откат на gVisor ниже
       let stack = settings.fastStack !== false ? 'mixed' : 'gvisor';
       this.fwParams = { corePath: this.corePath, proxyIp, proxyPort: settings.port, allowLan: settings.allowLan, udp: supportsUdp(settings.protocol), direct: (settings.excludedApps || []).length > 0, systemStack: stack === 'mixed' };
+      const locked = this.lock.on({ corePath: this.corePath, allowLan: !!settings.allowLan }); // встаёт в фоне, параллельно с остальным
       // Kill switch и (если есть в кэше) часовой пояс прокси — одновременно
       const [ksOut] = await Promise.all([
         step('kill switch', firewall.enable(this.fwParams)),
@@ -253,6 +256,7 @@ class Tunnel extends EventEmitter {
         step('сброс старых соединений', this.resetOldConnections()),
         this.afterConnect ? step('часовой пояс', this.afterConnect().catch((e) => this.log(`После подключения: ${e.message}`))) : null,
         step('проверка стека', this.probe()),
+        step('второй замок', Promise.race([locked, new Promise((r) => setTimeout(r, 10000).unref())])),
       ]);
       alive();
       // Через туннель не открылось ничего: виноват прокси или быстрый стек? Прокси ядро проверяет само
@@ -458,6 +462,7 @@ class Tunnel extends EventEmitter {
     if (this.beforeRestore) {
       try { await this.beforeRestore(); } catch (e) { this.log(`Защита программ: ${e.message}`); }
     }
+    await this.lock.off();
     this.log('Восстанавливаю исходные правила брандмауэра…');
     try { await firewall.disable(); } catch (e) { this.log(`Ошибка восстановления: ${e.message}`); throw e; }
     // Программы могли запомнить служебные адреса FakeIP (198.18.x.x) — сбрасываем кэш DNS Windows

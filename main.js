@@ -855,7 +855,7 @@ ipcMain.handle('report-make', async () => {
   const [admin, closed] = await Promise.all([firewall.isAdmin(), firewall.isActive()].map((p) => p.catch(() => null)));
   const st = tunnel.snapshot();
   reportText = report.build({ version: app.getVersion(), windows: `${os.version()}, ${os.release()}, ${process.arch}`, admin, closed,
-    adapters: Object.keys(os.networkInterfaces()).length, state: st.state, lastError: st.lastError, results: st.leakResults,
+    adapters: Object.keys(os.networkInterfaces()).length, lock: tunnel.lock.ready, state: st.state, lastError: st.lastError, results: st.leakResults,
     problems: st.state === 'off' ? [] : health.snapshot().problems, settings: loadSettings(), log: savedLog.lines.slice(-300), previous: savedLog.last }, cleaner);
   return reportText;
 });

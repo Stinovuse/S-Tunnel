@@ -101,6 +101,11 @@ jobs:
           if ($p.Count -lt 2) { throw 'приложение не работает' }
           $p | Stop-Process -Force
 
+      # Второй замок: запрет ставится, пропускает только ядро и исчезает вместе с помощником
+      - name: Network lock works
+        timeout-minutes: 5
+        run: node test/wfp-windows.js
+
       # Удаление с включённой блокировкой: интернет должен вернуться, а следы — исчезнуть
       - name: Uninstall restores the internet
         shell: pwsh

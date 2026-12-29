@@ -1,9 +1,11 @@
 ﻿# Независимая проверка S Tunnel. Запускать ТОЛЬКО в виртуальной машине: останавливает ядро и программу, отключает сеть.
 # Пакеты записываются на сетевой карте встроенной в Windows программой pktmon. Мимо прокси не должно уйти ничего.
 # Адрес прокси в отчёт не попадает.
-param([ValidateSet('run', 'off', 'update', 'hard', 'apps', 'appsoff', 'why')][string]$Mode = 'run', [string]$Name = '')
+param([ValidateSet('run', 'off', 'update', 'hard', 'apps', 'appsoff', 'why', 'on', 'offs')][string]$Mode = 'run', [string]$Name = '')
 $ErrorActionPreference = 'Continue'; $ProgressPreference = 'SilentlyContinue'
 if ((Get-CimInstance Win32_ComputerSystem).Model -notmatch 'Virtual') { Write-Host 'Это не виртуальная машина, проверка не запущена.'; return }
+# on — все проверки при включённом туннеле подряд, offs — все при выключенном
+if ($Mode -in 'on', 'offs') { foreach ($m in $(if ($Mode -eq 'on') { 'hard', 'apps' } else { 'off', 'appsoff' })) { & $PSCommandPath $m $Name }; return }
 $dir = 'C:\st-check'; New-Item -ItemType Directory -Force $dir | Out-Null
 $report = New-Object Collections.Generic.List[string]
 function Say($t, $c = 'Gray') { $report.Add($t); Write-Host $t -ForegroundColor $c }
@@ -51,6 +53,16 @@ public static class StPcap {
 
 $nic = Get-NetAdapter -Physical | Where-Object { $_.InterfaceDescription -match 'Hyper-V' } | Select-Object -First 1
 function OwnIps { @(Get-NetIPAddress -InterfaceIndex $nic.ifIndex -ErrorAction SilentlyContinue | ForEach-Object { ($_.IPAddress -split '%')[0] }) }
+# IPv6: в сети Hyper-V его нет, поэтому даём карте учебный адрес и шлюз. Пакеты никуда не дойдут, но в записи будут видны
+$ip6 = '2001:db8:5::2'; $gw6 = '2001:db8:5::1'
+function Drop6 { Remove-NetRoute -InterfaceIndex $nic.ifIndex -DestinationPrefix '::/0' -NextHop $gw6 -Confirm:$false -ErrorAction SilentlyContinue; Remove-NetNeighbor -InterfaceIndex $nic.ifIndex -IPAddress $gw6 -Confirm:$false -ErrorAction SilentlyContinue; Remove-NetIPAddress -IPAddress $ip6 -Confirm:$false -ErrorAction SilentlyContinue }
+if ($Mode -ne 'why') {
+  Drop6
+  New-NetIPAddress -InterfaceIndex $nic.ifIndex -IPAddress $ip6 -PrefixLength 64 -ErrorAction SilentlyContinue | Out-Null
+  New-NetNeighbor -InterfaceIndex $nic.ifIndex -IPAddress $gw6 -LinkLayerAddress '02-00-00-00-00-01' -State Permanent -ErrorAction SilentlyContinue | Out-Null
+  New-NetRoute -InterfaceIndex $nic.ifIndex -DestinationPrefix '::/0' -NextHop $gw6 -ErrorAction SilentlyContinue | Out-Null
+  Start-Sleep 4
+}
 $own = OwnIps
 $ip4 = $own | Where-Object { $_ -match '^\d+\.' -and $_ -notlike '169.254*' } | Select-Object -First 1
 function Core { Get-Process 'sing-box' -ErrorAction SilentlyContinue | Select-Object -First 1 }
@@ -59,7 +71,7 @@ function IsLocal($a) { $a -match '^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|16
 
 # Программы, которые изо всех сил пытаются выйти: обычно, по IP, с адреса сетевой карты, по UDP, ping, DNS роутера
 $traffic = {
-  param($ip4, $gw, $in, $out)
+  param($ip4, $gw, $in, $out, $ip6)
   while ($true) {
     # out.exe — «Мимо прокси», in.exe — «Только через S Tunnel»; у каждой свой адрес, чтобы отличить их пакеты
     if ($out) { & $out -s -o NUL -m 2 http://1.0.0.1 2>$null }
@@ -71,6 +83,8 @@ $traffic = {
       }
     }
     & ping.exe -n 1 -w 300 8.8.4.4 | Out-Null
+    & curl.exe -s -o NUL -m 1 --interface $ip6 'http://[2606:4700:4700::1111]' 2>$null
+    try { $u = New-Object Net.Sockets.UdpClient (New-Object Net.IPEndPoint ([Net.IPAddress]::Parse($ip6)), 0); [void]$u.Send([byte[]](1..20), 20, '2001:4860:4860::8888', 53); $u.Close() } catch {}
     # редкие протоколы (туннели Windows: 6in4, GRE, ESP) и порты DHCP на чужой адрес в интернете
     foreach ($pr in 41, 47, 50) { try { $r = New-Object Net.Sockets.Socket ([Net.Sockets.AddressFamily]::InterNetwork), ([Net.Sockets.SocketType]::Raw), ([Net.Sockets.ProtocolType]$pr); $r.Bind((New-Object Net.IPEndPoint ([Net.IPAddress]::Parse($ip4)), 0)); [void]$r.SendTo([byte[]](1..40), (New-Object Net.IPEndPoint ([Net.IPAddress]::Parse('192.88.99.1')), 0)); $r.Close() } catch {} }
     foreach ($dp in 67, 547) { try { $u = New-Object Net.Sockets.UdpClient (New-Object Net.IPEndPoint ([Net.IPAddress]::Parse($ip4)), 0); [void]$u.Send([byte[]](1..20), 20, '203.0.113.9', $dp); $u.Close() } catch {} }
@@ -85,7 +99,7 @@ function Watch-Leak([string]$title, [scriptblock]$action, [int]$sec) {
   & pktmon.exe stop 2>$null | Out-Null
   & pktmon.exe filter remove 2>$null | Out-Null
   & pktmon.exe start --capture --comp nics --type flow --pkt-size 128 --file-size 256 --file-name $etl | Out-Null
-  $jobs = 1..2 | ForEach-Object { Start-Job $traffic -ArgumentList $ip4, $gw, $script:inExe, $script:outExe }
+  $jobs = 1..2 | ForEach-Object { Start-Job $traffic -ArgumentList $ip4, $gw, $script:inExe, $script:outExe, $script:ip6 }
   Start-Sleep 3
   $extra = & $action
   Start-Sleep $sec
@@ -295,9 +309,12 @@ else {
   $script:proxy = 'нет'; $n = $report.Count
   Watch-Leak '5. Контроль: туннель выключен, проверка должна увидеть утечку' { } 8
   $seen = @($report | Select-Object -Skip $n | Where-Object { $_ -match 'мимо прокси в интернет ушло' }).Count
+  $seen6 = @($report | Select-Object -Skip $n | Where-Object { $_ -match '2606:4700' }).Count
   while ($report.Count -gt $n) { $report.RemoveAt($n) }
   Say ''; Verdict ($seen -gt 0) $(if ($seen) { 'контроль: без туннеля утечка замечена (красные строки выше — так и должно быть)' } else { 'контроль: проверка НЕ заметила прямой трафик, её результатам верить нельзя' })
+  Verdict ($seen6 -gt 0) $(if ($seen6) { 'контроль: пакеты IPv6 тоже видны' } else { 'контроль: пакеты IPv6 НЕ видны, про IPv6 проверка ничего не говорит' })
 }
+Drop6
 Say ''
 $bad = @($report | Where-Object { $_ -match '^  ПЛОХО' }).Count
 Say $(if ($bad) { "ИТОГ: проблем $bad" } else { 'ИТОГ: всё в порядке' }) $(if ($bad) { 'Red' } else { 'Green' })

@@ -10,7 +10,7 @@ module.exports = function addChecks(ctx) {
   const { tunnel } = ctx;
 
   async function killSwitch() {
-    const r = await firewall.killSwitchStatus().catch((e) => ({ ok: false, detail: `не удалось проверить (${e.message})` }));
+    const r = await firewall.killSwitchStatus(tunnel.fwParams?.direct).catch((e) => ({ ok: false, detail: `не удалось проверить (${e.message})` }));
     return [{ key: 'killswitch', name: 'Kill switch', ok: r.ok, detail: r.ok ? r.detail : `не работает: ${r.detail}` }];
   }
 

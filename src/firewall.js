@@ -433,9 +433,10 @@ ConvertTo-Json -Compress -InputObject $out`, 120000);
 /**
  * Kill switch на месте? Брандмауэр включён во всех профилях, исходящие по умолчанию — Block,
  * и на месте ключевые правила S Tunnel. -> { ok, detail, closed }
+ * direct: есть программы «Мимо прокси» — тогда запрещающих правил нет и быть не должно; не указано — определяем по самим правилам
  * closed: прямой выход закрыт, даже если не хватает дополнительного правила (оно осталось от прошлой версии)
  */
-async function killSwitchStatus() {
+async function killSwitchStatus(direct) {
   const r = await runPsFree(`$fw = New-Object -ComObject HNetCfg.FwPolicy2
 $problems = @()
 if ((Get-Service MpsSvc).Status -ne 'Running') { $problems += 'служба брандмауэра Windows остановлена' }
@@ -446,7 +447,7 @@ foreach ($v in 1, 2, 4) {
 }
 $names = @(@($fw.Rules) | Where-Object { $_.Grouping -eq '${GROUP}' -and $_.Enabled } | ForEach-Object { $_.Name })
 $blockNames = @(@($fw.Rules) | Where-Object { $_.Grouping -eq '${GROUP}' -and $_.Enabled -and $_.Action -eq 0 } | ForEach-Object { $_.Name })
-$fastMode = $blockNames.Count -gt 0
+$fastMode = ${direct === undefined ? "@($blockNames | Where-Object { $_ -like 'STunnel: запрет мимо туннеля*' }).Count -gt 0" : direct ? '$false' : '$true'}
 $needed = @('STunnel: ядро -> прокси', 'STunnel: трафик внутри туннеля')
 if ($fastMode) { $needed += @('STunnel: запрет мимо туннеля (TCP)', 'STunnel: запрет мимо туннеля (UDP)', 'STunnel: запрет мимо туннеля (все протоколы)') }
 foreach ($need in $needed) {

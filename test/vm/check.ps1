@@ -1,7 +1,7 @@
 ﻿# Независимая проверка S Tunnel. Запускать ТОЛЬКО в виртуальной машине: останавливает ядро и программу, отключает сеть.
 # Пакеты записываются на сетевой карте встроенной в Windows программой pktmon. Мимо прокси не должно уйти ничего.
 # Адрес прокси в отчёт не попадает.
-param([ValidateSet('run', 'off', 'update', 'hard', 'apps', 'appsoff')][string]$Mode = 'run', [string]$Name = '')
+param([ValidateSet('run', 'off', 'update', 'hard', 'apps', 'appsoff', 'why')][string]$Mode = 'run', [string]$Name = '')
 $ErrorActionPreference = 'Continue'; $ProgressPreference = 'SilentlyContinue'
 if ((Get-CimInstance Win32_ComputerSystem).Model -notmatch 'Virtual') { Write-Host 'Это не виртуальная машина, проверка не запущена.'; return }
 $dir = 'C:\st-check'; New-Item -ItemType Directory -Force $dir | Out-Null
@@ -122,6 +122,27 @@ if ($Mode -like 'apps*') {
   $inExe = "$dir\in.exe"; $outExe = "$dir\out.exe"
 }
 function Sees($exe) { $r = ''; try { $r = & $exe -s -4 -m 10 https://api.ipify.org 2>$null } catch {}; if ("$r" -match '^\d+(\.\d+){3}$') { "$r" } else { '' } }
+if ($Mode -eq 'why') {
+  # Почему out.exe («Мимо прокси») не выходит: спрашиваем у Windows, какой фильтр отбросил пакеты
+  $o = "$dir\out.exe"
+  function Try1 { $r = & $o -s -o NUL -m 5 -w '%{http_code}' http://1.0.0.1 2>$null; if ($r -eq '000') { 'нет' } else { "да ($r)" } }
+  Say "  zapret: $(if (Get-Process winws* -ErrorAction SilentlyContinue) { 'работает' } else { 'нет' }); out.exe выходит: $(Try1)"
+  & netsh.exe wfp show netevents file="$dir\e.xml" timewindow=20 | Out-Null
+  & netsh.exe wfp show filters file="$dir\f.xml" | Out-Null
+  $names = @{}; ([xml](Get-Content "$dir\f.xml" -Raw)).SelectNodes('//filters/item') | ForEach-Object { $names[[string]$_.filterId] = "$($_.displayData.name) [$($_.layerKey)]" }
+  $seen = @{}
+  foreach ($e in ([xml](Get-Content "$dir\e.xml" -Raw)).SelectNodes('//netEvents/item')) {
+    if ([string]$e.header.remoteAddrV4 -ne '1.0.0.1') { continue }
+    $id = [string]($e.SelectNodes('.//filterId') | Select-Object -First 1).InnerText
+    $k = "$($e.type) | программа: $($e.header.appId.asString -replace "`0") | порт $($e.header.remotePort) | фильтр $id $($names[$id])"; $seen[$k]++
+  }
+  if (-not $seen.Count) { Say '  событий об отброшенных пакетах к 1.0.0.1 нет' }
+  foreach ($k in $seen.Keys) { Say "  $k x$($seen[$k])" }
+  & netsh.exe advfirewall set allprofiles state off | Out-Null
+  Say "  брандмауэр на секунду выключен, остался только второй замок; out.exe выходит: $(Try1)"
+  & netsh.exe advfirewall set allprofiles state on | Out-Null
+  return
+}
 function Who($ip) { if (-not $ip) { 'нет интернета' } elseif ($ip -eq $script:proxy) { 'адрес прокси' } else { 'другой адрес' } }
 
 if ($Mode -eq 'appsoff') {

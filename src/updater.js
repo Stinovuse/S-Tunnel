@@ -96,7 +96,7 @@ class Updater {
     const onMove = () => { moved = Date.now(); };
     autoUpdater.on('download-progress', onMove);
     let timer;
-    const stalled = new Promise((_, no) => { timer = setInterval(() => { if (Date.now() - moved > STALL_MS) { token.cancel(); no(new Error('ETIMEDOUT')); } }, 5000); });
+    const stalled = new Promise((_, no) => { timer = setInterval(() => { if (Date.now() - moved > STALL_MS) { clearInterval(timer); token.cancel(); no(new Error('ETIMEDOUT')); } }, 5000); });
     const run = autoUpdater.downloadUpdate(token); run?.catch?.(() => {});
     try { await Promise.race([run, stalled]); } catch (e) { this.set({ state: 'error', error: shortErr(e) }); }
     finally { clearInterval(timer); autoUpdater.off('download-progress', onMove); }

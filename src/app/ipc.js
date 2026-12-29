@@ -3,7 +3,7 @@
 const { ipcMain, shell } = require('electron');
 const { PROTOCOLS } = require('../core-config');
 const firewall = require('../firewall');
-const { emergencyScript } = require('./paths');
+const { emergencyScript, instruction } = require('./paths');
 const { loadSettings, saveSettings, encryptPassword, publicSettings } = require('./settings');
 const { setAutostart, widgetShortcut } = require('./system');
 
@@ -132,6 +132,7 @@ module.exports = function registerCommands(ctx) {
   on('report-copy', () => journal.copyReport());
   on('report-save', () => journal.saveReport());
   on('open-emergency', () => shell.showItemInFolder(emergencyScript));
+  on('open-docs', () => shell.showItemInFolder(instruction));
 
   // ---- Окно ----
   ipcMain.handle('win', (e, what) => window.command(e.sender, what));

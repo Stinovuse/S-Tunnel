@@ -55,6 +55,8 @@ jobs:
           node test/report.test.js
           if ($LASTEXITCODE -ne 0) { exit 1 }
           node test/fwwatch.test.js
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          node test/docs.test.js
 
       - name: Validate generated configs with real sing-box
         shell: pwsh

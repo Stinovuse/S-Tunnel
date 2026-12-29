@@ -198,7 +198,7 @@
       protos: [['socks5', 'SOCKS5', 'Работают звонки и игры, если прокси пропускает UDP'], ['https', 'HTTPS', 'Канал до прокси зашифрован, звонки не работают'], ['http', 'HTTP', 'Без шифрования, звонки не работают']].map(([id, name, hint]) => ({ name, hint, on: f.proto === id, dot: dot(f.proto === id), pick: () => set({ form: { ...S.form, proto: id }, saved: false }) })),
       host: f.host, port: f.port, user: f.user, pass: S.form.pass || '', portBad, setHost: edit('host'), setPort: edit('port'), setUser: edit('user'), setPass: edit('pass'), passHint: set0.hasPassword ? 'сохранён' : '', passType: S.pass ? 'text' : 'password', passBtn: S.pass ? 'Скрыть' : 'Показать', showPass: () => set({ pass: !S.pass }),
       formText: S.done ? 'Сохранено' : S.saved ? '' : hostBad ? 'Укажите адрес прокси' : portBad ? 'Порт должен быть числом от 1 до 65535' : S.tunnel === 'on' ? 'Новый прокси заработает после повторного подключения' : '', formColor: S.done ? green : hostBad || portBad ? amber : soft, cantSave: S.saved || portBad || hostBad, save: saveProxy,
-      logText: sub === 'log' ? S.log.join('\n') || 'Пока пусто' : '', emergency: () => api.openEmergency(),
+      logText: sub === 'log' ? S.log.join('\n') || 'Пока пусто' : '', emergency: () => api.openEmergency(), docs: () => api.openDocs(),
       reportText: S.report || 'Собираю…', noReport: !S.report, backLog: page('log'),
       openReport: async () => { set({ sub: 'report', report: '' }); try { set({ report: await api.reportMake() }); } catch (e) { set({ report: '' }); toast(cleanErr(e)); } },
       reportCopy: async () => { await api.reportCopy(); toast('Отчёт скопирован'); },

@@ -10,6 +10,7 @@ module.exports = {
   userDir: app.getPath('userData'),
   corePath: resource('bin', 'sing-box.exe'),
   emergencyScript: resource('scripts', 'emergency-restore.cmd'),
+  instruction: resource('docs', 'instruction.html'),
   guardScript: resource('scripts', 'guard.ps1'),
   preload: path.join(ROOT, 'preload.js'),
   page: path.join(ROOT, 'renderer', 'index.html'),

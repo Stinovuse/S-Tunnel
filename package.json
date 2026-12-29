@@ -7,7 +7,7 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "test": "node test/config.test.js && node test/checks.test.js && node test/tunnel.test.js && node test/window.test.js && node test/protect.test.js && node test/wake.test.js && node test/report.test.js && node test/fwwatch.test.js",
+    "test": "node test/config.test.js && node test/checks.test.js && node test/tunnel.test.js && node test/window.test.js && node test/protect.test.js && node test/wake.test.js && node test/report.test.js && node test/fwwatch.test.js && node test/docs.test.js",
     "dist": "electron-builder --win nsis --x64 --publish never"
   },
   "devDependencies": {
@@ -32,6 +32,14 @@
       {
         "from": "scripts",
         "to": "scripts"
+      },
+      {
+        "from": "docs",
+        "to": "docs",
+        "filter": [
+          "**/*",
+          "!*.md"
+        ]
       }
     ],
     "win": {

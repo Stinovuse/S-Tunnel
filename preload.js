@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld('stunnel', {
   reportCopy: () => ipcRenderer.invoke('report-copy'),
   reportSave: () => ipcRenderer.invoke('report-save'),
   openEmergency: () => ipcRenderer.invoke('open-emergency'),
+  openDocs: () => ipcRenderer.invoke('open-docs'),
   onState: (cb) => ipcRenderer.on('state', (_e, d) => cb(d)),
   health: () => ipcRenderer.invoke('health'),
   speedTest: () => ipcRenderer.invoke('speed-test'),

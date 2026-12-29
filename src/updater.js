@@ -10,9 +10,11 @@ const fs = require('fs');
 const crypto = require('crypto');
 const protect = require('./protect');
 
-let autoUpdater = null;
-try { ({ autoUpdater } = require('electron-updater')); } catch { /* dev без зависимостей */ }
+let autoUpdater = null, CancellationToken = null;
+try { ({ autoUpdater } = require('electron-updater')); ({ CancellationToken } = require('builder-util-runtime')); } catch { /* dev без зависимостей */ }
 
+const CHECK_MAX_MS = 45 * 1000;   // проверка: сколько ждать GitHub
+const STALL_MS = 60 * 1000;       // загрузка: сколько ждать, если она не двигается
 const CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
 const SETUP_DIR = path.join(process.env.ProgramData || 'C:\\ProgramData', 'STunnel-Update');
 
@@ -65,7 +67,12 @@ class Updater {
     if (!silent && !this.canUseNetwork()) return;
     if (['checking', 'downloading', 'ready'].includes(this.status.state)) return;
     this.silentRun = silent;
-    try { await autoUpdater.checkForUpdates(); } catch (e) { this.onError(e); }
+    // У electron-updater нет предела ожидания: если соединение замерло, проверка висела бы до перезапуска,
+    // а новые вызовы возвращали бы тот же зависший запрос
+    let timer;
+    const late = new Promise((_, no) => { timer = setTimeout(() => { autoUpdater.checkForUpdatesPromise = null; no(new Error('ETIMEDOUT')); }, CHECK_MAX_MS); });
+    const run = autoUpdater.checkForUpdates(); run?.catch?.(() => {});
+    try { await Promise.race([run, late]); } catch (e) { this.onError(e); } finally { clearTimeout(timer); }
   }
 
   onError(e) {
@@ -83,7 +90,16 @@ class Updater {
 
   async download() {
     if (!this.canUseNetwork()) return;
-    try { await autoUpdater.downloadUpdate(); } catch (e) { this.set({ state: 'error', error: shortErr(e) }); }
+    if (this.status.state === 'downloading') return;
+    this.set({ state: 'downloading', percent: 0 });
+    const token = new CancellationToken(); let moved = Date.now();
+    const onMove = () => { moved = Date.now(); };
+    autoUpdater.on('download-progress', onMove);
+    let timer;
+    const stalled = new Promise((_, no) => { timer = setInterval(() => { if (Date.now() - moved > STALL_MS) { token.cancel(); no(new Error('ETIMEDOUT')); } }, 5000); });
+    const run = autoUpdater.downloadUpdate(token); run?.catch?.(() => {});
+    try { await Promise.race([run, stalled]); } catch (e) { this.set({ state: 'error', error: shortErr(e) }); }
+    finally { clearInterval(timer); autoUpdater.off('download-progress', onMove); }
   }
 
   /**

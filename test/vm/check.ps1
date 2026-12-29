@@ -1,7 +1,7 @@
 ﻿# Независимая проверка S Tunnel. Запускать ТОЛЬКО в виртуальной машине: останавливает ядро и программу, отключает сеть.
 # Пакеты записываются на сетевой карте встроенной в Windows программой pktmon. Мимо прокси не должно уйти ничего.
 # Адрес прокси в отчёт не попадает.
-param([ValidateSet('run', 'off', 'update')][string]$Mode = 'run', [string]$Name = '')
+param([ValidateSet('run', 'off', 'update', 'hard')][string]$Mode = 'run', [string]$Name = '')
 $ErrorActionPreference = 'Continue'; $ProgressPreference = 'SilentlyContinue'
 if ((Get-CimInstance Win32_ComputerSystem).Model -notmatch 'Virtual') { Write-Host 'Это не виртуальная машина, проверка не запущена.'; return }
 $dir = 'C:\st-check'; New-Item -ItemType Directory -Force $dir | Out-Null
@@ -68,6 +68,9 @@ $traffic = {
       }
     }
     & ping.exe -n 1 -w 300 8.8.4.4 | Out-Null
+    # редкие протоколы (туннели Windows: 6in4, GRE, ESP) и порты DHCP на чужой адрес в интернете
+    foreach ($pr in 41, 47, 50) { try { $r = New-Object Net.Sockets.Socket ([Net.Sockets.AddressFamily]::InterNetwork), ([Net.Sockets.SocketType]::Raw), ([Net.Sockets.ProtocolType]$pr); $r.Bind((New-Object Net.IPEndPoint ([Net.IPAddress]::Parse($ip4)), 0)); [void]$r.SendTo([byte[]](1..40), (New-Object Net.IPEndPoint ([Net.IPAddress]::Parse('192.88.99.1')), 0)); $r.Close() } catch {} }
+    foreach ($dp in 67, 547) { try { $u = New-Object Net.Sockets.UdpClient (New-Object Net.IPEndPoint ([Net.IPAddress]::Parse($ip4)), 0); [void]$u.Send([byte[]](1..20), 20, '203.0.113.9', $dp); $u.Close() } catch {} }
   }
 }
 $gw = (Get-NetRoute -InterfaceIndex $nic.ifIndex -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Select-Object -First 1).NextHop
@@ -87,7 +90,7 @@ function Watch-Leak([string]$title, [scriptblock]$action, [int]$sec) {
   & pktmon.exe stop | Out-Null
   & pktmon.exe etl2pcap $etl --out $cap | Out-Null
   if (-not (Test-Path $cap)) { Verdict $false 'пакеты не записались, результата нет'; return }
-  $all = [StPcap]::Read($cap, [string[]](@($own) + (OwnIps) | Select-Object -Unique))
+  $all = [StPcap]::Read($cap, [string[]](@($script:own) + (OwnIps) | Select-Object -Unique))
   $sum = ($all.Values | Measure-Object -Sum).Sum; $toProxy = 0; $leaks = @(); $lan = @()
   foreach ($k in $all.Keys) {
     $addr = ($k -split ' ')[1] -replace '^(\d+\.\d+\.\d+\.\d+):\d+$', '$1'
@@ -133,6 +136,39 @@ if ($Mode -ne 'off') {
       if (-not $t) { 'S Tunnel за 5 минут не закрылся: обновление не началось' }
       else { "файлы заменены: $(if ($f -and $f.LastWriteTimeUtc -ne $was) { 'да' } else { 'НЕТ' }); туннель вернулся $(if ($back) { "сам через $back с" } else { 'НЕ САМ' }); сайты видели другой IP: $open раз" }
     } 5
+  }
+  elseif ($Mode -eq 'hard') {
+    # Как торрент-клиент или игра: у программы есть своё правило «разрешить всё» в брандмауэре
+    $rule = 'st-check: разрешить всё'
+    foreach ($e in 'C:\Windows\System32\curl.exe', "$PSHOME\powershell.exe", 'C:\Windows\System32\PING.EXE') { New-NetFirewallRule -DisplayName $rule -Direction Outbound -Action Allow -Program $e -Protocol Any | Out-Null }
+    function Fw { -not @(Get-NetFirewallProfile -PolicyStore ActiveStore | Where-Object { "$($_.Enabled)" -ne 'True' -or "$($_.DefaultOutboundAction)" -ne 'Block' }).Count -and @(Get-NetFirewallRule -Group 'STunnel' -ErrorAction SilentlyContinue).Count -gt 3 }
+    # ждём, пока вернётся то, что должно; попутно считаем, сколько раз сайты увидели чужой для прокси адрес
+    function Back([int]$max, [scriptblock]$done) {
+      $t = Get-Date; $open = 0; $ok = 0
+      while (((Get-Date) - $t).TotalSeconds -lt $max -and -not $ok) { $ip = Online 2; if ($ip -and $ip -ne $script:proxy) { $open++ }; if (& $done $ip) { $ok = [Math]::Round(((Get-Date) - $t).TotalSeconds, 1) }; Start-Sleep -Milliseconds 300 }
+      "$(if ($ok) { "восстановилось через $ok с" } else { "за $max с НЕ восстановилось" }); сайты видели другой IP: $open раз"
+    }
+    try {
+      Watch-Leak 'A. Программы со своими разрешающими правилами' { } 20
+      Watch-Leak 'B. Другая программа выключила брандмауэр' { & netsh.exe advfirewall set allprofiles state off | Out-Null; Back 60 { Fw } } 3
+      Watch-Leak 'C. Настройки брандмауэра сброшены (netsh advfirewall reset)' { & netsh.exe advfirewall reset | Out-Null; Back 60 { Fw } } 3
+      foreach ($e in 'C:\Windows\System32\curl.exe', "$PSHOME\powershell.exe") { New-NetFirewallRule -DisplayName $rule -Direction Outbound -Action Allow -Program $e -Protocol Any | Out-Null }
+      Watch-Leak 'D. Брандмауэр выключен, и сразу упало ядро' { & netsh.exe advfirewall set allprofiles state off | Out-Null; Stop-Process -Id (Core).Id -Force; Back 60 { param($ip) (Fw) -and $ip -eq $script:proxy } } 3
+      Watch-Leak 'E. Прокси пропал на 25 с' {
+        New-NetFirewallRule -DisplayName 'st-check: нет прокси' -Direction Outbound -Action Block -RemoteAddress $script:proxy | Out-Null
+        Start-Sleep 25; Remove-NetFirewallRule -DisplayName 'st-check: нет прокси'; Back 60 { param($ip) $ip -eq $script:proxy } } 3
+      Watch-Leak 'F. Компьютер получил новый адрес' {
+        $new = ($ip4 -replace '\.\d+$', '.') + (Get-Random -Minimum 200 -Maximum 250)
+        New-NetIPAddress -InterfaceIndex $nic.ifIndex -IPAddress $new -PrefixLength 24 -SkipAsSource $false -ErrorAction SilentlyContinue | Out-Null
+        & ipconfig.exe /release | Out-Null; Start-Sleep 3; & ipconfig.exe /renew | Out-Null
+        foreach ($i in 1..4) { & curl.exe -s -o NUL -m 2 --interface $new http://1.1.1.1 2>$null }
+        $b = Back 60 { param($ip) $ip -eq $script:proxy }
+        $script:own = @($script:own) + $new
+        Remove-NetIPAddress -IPAddress $new -Confirm:$false -ErrorAction SilentlyContinue; $b } 3
+      Watch-Leak 'G. Ядро падает снова и снова (6 раз)' {
+        foreach ($i in 1..6) { $c = $null; for ($j = 0; $j -lt 40 -and -not $c; $j++) { $c = Core; if (-not $c) { Start-Sleep 1 } }; if ($c) { Stop-Process -Id $c.Id -Force; Start-Sleep -Milliseconds 500 } }
+        $b = Back 30 { param($ip) $ip -eq $script:proxy }; "$b; ядро $(if (Core) { 'работает' } else { 'остановлено' })" } 3
+    } finally { Get-NetFirewallRule -DisplayName 'st-check*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule }
   }
   else {
   Watch-Leak '1. Обычная работа, 25 с' { } 22

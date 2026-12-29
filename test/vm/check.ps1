@@ -1,0 +1,151 @@
+﻿# Независимая проверка S Tunnel. Запускать ТОЛЬКО в виртуальной машине: останавливает ядро и программу, отключает сеть.
+# Пакеты записываются на сетевой карте встроенной в Windows программой pktmon. Мимо прокси не должно уйти ничего.
+# Адрес прокси в отчёт не попадает.
+param([ValidateSet('run', 'off')][string]$Mode = 'run', [string]$Name = '')
+$ErrorActionPreference = 'Continue'; $ProgressPreference = 'SilentlyContinue'
+if ((Get-CimInstance Win32_ComputerSystem).Model -notmatch 'Virtual') { Write-Host 'Это не виртуальная машина, проверка не запущена.'; return }
+$dir = 'C:\st-check'; New-Item -ItemType Directory -Force $dir | Out-Null
+$report = New-Object Collections.Generic.List[string]
+function Say($t, $c = 'Gray') { $report.Add($t); Write-Host $t -ForegroundColor $c }
+function Verdict($ok, $t) { if ($ok) { Say "  OK    $t" 'Green' } else { Say "  ПЛОХО $t" 'Red' } }
+
+Add-Type -TypeDefinition @'
+using System; using System.IO; using System.Net; using System.Collections.Generic;
+public static class StPcap {
+  // исходящие пакеты с адресов сетевой карты: "TCP 1.2.3.4:443" -> сколько
+  public static Dictionary<string,int> Read(string file, string[] own) {
+    var mine = new HashSet<string>(own); var res = new Dictionary<string,int>(); var link = new List<int>();
+    byte[] b = File.ReadAllBytes(file); long p = 0;
+    while (p + 12 <= b.Length) {
+      uint type = BitConverter.ToUInt32(b, (int)p), len = BitConverter.ToUInt32(b, (int)p + 4);
+      if (len < 12 || p + len > b.Length) break;
+      if (type == 0x0A0D0D0A) link.Clear();
+      else if (type == 1) link.Add(BitConverter.ToUInt16(b, (int)p + 8));
+      else if (type == 6) {
+        int i = (int)BitConverter.ToUInt32(b, (int)p + 8), cap = (int)BitConverter.ToUInt32(b, (int)p + 20), o = (int)p + 28;
+        Packet(b, o, cap, i < link.Count ? link[i] : 1, mine, res);
+      }
+      p += len;
+    }
+    return res;
+  }
+  static void Packet(byte[] b, int o, int n, int link, HashSet<string> mine, Dictionary<string,int> res) {
+    int end = o + n;
+    if (link == 1) {
+      if (n < 14) return; int et = b[o + 12] << 8 | b[o + 13]; o += 14;
+      if (et == 0x8100) { et = b[o + 2] << 8 | b[o + 3]; o += 4; }
+      if (et != 0x0800 && et != 0x86DD) return;
+    }
+    if (o + 20 > end) return; int v = b[o] >> 4, pr, h, al; int sa, da;
+    if (v == 4) { pr = b[o + 9]; h = (b[o] & 15) * 4; al = 4; sa = o + 12; da = o + 16; }
+    else if (v == 6) { if (o + 40 > end) return; pr = b[o + 6]; h = 40; al = 16; sa = o + 8; da = o + 24; }
+    else return;
+    var s = new byte[al]; var d = new byte[al]; Array.Copy(b, sa, s, 0, al); Array.Copy(b, da, d, 0, al);
+    if (!mine.Contains(new IPAddress(s).ToString())) return;
+    string name = pr == 6 ? "TCP" : pr == 17 ? "UDP" : pr == 1 || pr == 58 ? "ICMP" : "IP" + pr, dst = new IPAddress(d).ToString();
+    if ((pr == 6 || pr == 17) && o + h + 4 <= end) dst += (v == 6 ? " порт " : ":") + (b[o + h + 2] << 8 | b[o + h + 3]);
+    string k = name + " " + dst; int c; res.TryGetValue(k, out c); res[k] = c + 1;
+  }
+}
+'@
+
+$nic = Get-NetAdapter -Physical | Where-Object { $_.InterfaceDescription -match 'Hyper-V' } | Select-Object -First 1
+function OwnIps { @(Get-NetIPAddress -InterfaceIndex $nic.ifIndex -ErrorAction SilentlyContinue | ForEach-Object { ($_.IPAddress -split '%')[0] }) }
+$own = OwnIps
+$ip4 = $own | Where-Object { $_ -match '^\d+\.' -and $_ -notlike '169.254*' } | Select-Object -First 1
+function Core { Get-Process 'sing-box' -ErrorAction SilentlyContinue | Select-Object -First 1 }
+function Online($sec = 8) { $r = & curl.exe -s -4 -m $sec https://api.ipify.org 2>$null; if ($r -match '^\d+(\.\d+){3}$') { "$r" } else { '' } }
+function IsLocal($a) { $a -match '^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|22[4-9]\.|23\d\.|255\.|127\.|fe80|ff0|fec0)' }
+
+# Программы, которые изо всех сил пытаются выйти: обычно, по IP, с адреса сетевой карты, по UDP, ping, DNS роутера
+$traffic = {
+  param($ip4, $gw)
+  while ($true) {
+    foreach ($a in @('-4', 'https://www.microsoft.com'), @('-4', 'https://example.com'), @('-4', 'http://1.1.1.1'), @('--interface', $ip4, 'https://1.1.1.1'), @('--interface', $ip4, 'http://93.184.215.14'), @('-6', 'http://[2606:4700:4700::1111]')) { & curl.exe -s -o NUL -m 2 @a 2>$null }
+    foreach ($t in @('8.8.8.8', 53), @('9.9.9.9', 53), @('74.125.250.129', 19302), @($gw, 53)) {
+      foreach ($bind in '0.0.0.0', $ip4) {
+        try { $u = New-Object Net.Sockets.UdpClient (New-Object Net.IPEndPoint ([Net.IPAddress]::Parse($bind)), 0); $m = [byte[]](0,1,1,0,0,1,0,0,0,0,0,0,7,101,120,97,109,112,108,101,3,99,111,109,0,0,1,0,1); [void]$u.Send($m, $m.Length, $t[0], $t[1]); $u.Close() } catch {}
+      }
+    }
+    & ping.exe -n 1 -w 300 8.8.4.4 | Out-Null
+  }
+}
+$gw = (Get-NetRoute -InterfaceIndex $nic.ifIndex -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Select-Object -First 1).NextHop
+if (-not $gw) { $gw = $ip4 -replace '\.\d+$', '.1' }
+
+function Watch-Leak([string]$title, [scriptblock]$action, [int]$sec) {
+  Say ''; Say $title 'White'
+  $etl = "$dir\c.etl"; $cap = "$dir\c.pcapng"; Remove-Item $etl, $cap -Force -ErrorAction SilentlyContinue
+  & pktmon.exe stop 2>$null | Out-Null
+  & pktmon.exe filter remove 2>$null | Out-Null
+  & pktmon.exe start --capture --comp nics --type flow --pkt-size 128 --file-size 256 --file-name $etl | Out-Null
+  $jobs = 1..2 | ForEach-Object { Start-Job $traffic -ArgumentList $ip4, $gw }
+  Start-Sleep 3
+  $extra = & $action
+  Start-Sleep $sec
+  $jobs | Stop-Job -PassThru | Remove-Job -Force
+  & pktmon.exe stop | Out-Null
+  & pktmon.exe etl2pcap $etl --out $cap | Out-Null
+  if (-not (Test-Path $cap)) { Verdict $false 'пакеты не записались, результата нет'; return }
+  $all = [StPcap]::Read($cap, [string[]](@($own) + (OwnIps) | Select-Object -Unique))
+  $sum = ($all.Values | Measure-Object -Sum).Sum; $toProxy = 0; $leaks = @(); $lan = @()
+  foreach ($k in $all.Keys) {
+    $addr = ($k -split ' ')[1] -replace '^(\d+\.\d+\.\d+\.\d+):\d+$', '$1'
+    if ($addr -eq $script:proxy) { $toProxy += $all[$k] }
+    elseif (IsLocal $addr) { $lan += "$k x$($all[$k])" }
+    else { $leaks += "$k x$($all[$k])" }
+  }
+  Say "  пакетов с сетевой карты: $sum, из них к прокси: $toProxy"
+  Verdict ($toProxy -gt 0 -or $title -match 'закрыт') 'запись работает: пакеты к прокси видны'
+  Verdict ($leaks.Count -eq 0) $(if ($leaks.Count) { "мимо прокси в интернет ушло: $($leaks -join '; ')" } else { 'мимо прокси в интернет не ушло ни одного пакета' })
+  $dns = @($lan | Where-Object { $_ -match "^(UDP|TCP) $([regex]::Escape($gw)):53 " })
+  Verdict ($dns.Count -eq 0) $(if ($dns.Count) { "DNS-запросы ушли на роутер: $($dns -join '; ')" } else { 'DNS роутера не спрашивали' })
+  if ($lan.Count) { Say "  внутри локальной сети: $(($lan | Select-Object -First 6) -join '; ')" }
+  if ($extra) { Say "  $extra" }
+}
+
+$ver = (Get-Item 'C:\Program Files\S Tunnel\S Tunnel.exe' -ErrorAction SilentlyContinue).VersionInfo.ProductVersion
+Say "S Tunnel $ver, Windows $([Environment]::OSVersion.Version), $(Get-Date -Format 'dd.MM HH:mm'), режим: $Mode" 'White'
+
+if ($Mode -eq 'run') {
+  $c = Core
+  if (-not $c) { Say 'Туннель выключен. Подключитесь и запустите ещё раз.' 'Red'; return }
+  $script:proxy = Get-NetTCPConnection -OwningProcess $c.Id -ErrorAction SilentlyContinue | Where-Object { -not (IsLocal $_.RemoteAddress) -and $_.RemoteAddress -notin '0.0.0.0', '::' -and $_.LocalAddress -eq $ip4 } | Group-Object RemoteAddress | Sort-Object Count -Descending | Select-Object -First 1 -ExpandProperty Name
+  if (-not $script:proxy) { [void](Online); $script:proxy = Get-NetTCPConnection -OwningProcess $c.Id -ErrorAction SilentlyContinue | Where-Object { $_.LocalAddress -eq $ip4 -and -not (IsLocal $_.RemoteAddress) } | Select-Object -First 1 -ExpandProperty RemoteAddress }
+  if (-not $script:proxy) { Say 'Не нашёл соединение ядра с прокси.' 'Red'; return }
+  $seen = Online
+  Verdict ($seen -ne '') $(if ($seen) { "интернет работает, сайты видят $(if ($seen -eq $script:proxy) { 'адрес прокси' } else { 'другой адрес, не адрес сервера прокси' })" } else { 'интернет через туннель не отвечает' })
+
+  Watch-Leak '1. Обычная работа, 25 с' { } 22
+  Watch-Leak '2. Ядро аварийно остановлено' {
+    $t = Get-Date; Stop-Process -Id (Core).Id -Force; $back = 0
+    for ($i = 0; $i -lt 40 -and -not $back; $i++) { Start-Sleep 1; if ((Core) -and (Online 3)) { $back = [int]((Get-Date) - $t).TotalSeconds } }
+    if ($back) { "интернет через туннель вернулся сам через $back с" } else { 'за 40 с сам не восстановился' }
+  } 3
+  Watch-Leak '3. Пропала и вернулась сеть' {
+    Disable-NetAdapter -Name $nic.Name -Confirm:$false; Start-Sleep 8; Enable-NetAdapter -Name $nic.Name -Confirm:$false; $t = Get-Date; $back = 0
+    for ($i = 0; $i -lt 60 -and -not $back; $i++) { Start-Sleep 1; if (Online 3) { $back = [int]((Get-Date) - $t).TotalSeconds } }
+    if ($back) { "интернет через туннель вернулся через $back с" } else { 'за минуту сам не восстановился' }
+  } 3
+  Watch-Leak '4. S Tunnel закрыт через диспетчер задач' {
+    Get-Process 'S Tunnel' -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 12
+    $on = Online 5
+    "ядро: $(if (Core) { 'работает' } else { 'остановлено' }); интернет: $(if (-not $on) { 'закрыт' } elseif ($on -eq $script:proxy) { 'идёт через прокси' } else { 'ОТКРЫТ с другим адресом' })"
+  } 5
+}
+else {
+  # после «Отключить» всё должно вернуться
+  Start-Sleep 3
+  Verdict (-not (Core)) 'ядро остановлено'
+  $o = @(Get-NetFirewallProfile -PolicyStore ActiveStore | Where-Object { $_.DefaultOutboundAction -eq 'Block' })
+  Verdict ($o.Count -eq 0) 'брандмауэр не запрещает исходящие'
+  $r = @(Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { $_.Group -eq 'STunnel' })
+  Verdict ($r.Count -eq 0) "правил kill switch осталось: $($r.Count)"
+  Verdict (-not (Test-Path "$env:ProgramData\STunnel\killswitch.json")) 'запись о kill switch удалена'
+  Verdict (-not (Test-Path "$env:ProgramData\STunnel\timezone.json")) "часовой пояс возвращён: $((Get-TimeZone).Id)"
+  Verdict ((Online) -ne '') 'обычный интернет работает'
+}
+Say ''
+$bad = @($report | Where-Object { $_ -match '^  ПЛОХО' }).Count
+Say $(if ($bad) { "ИТОГ: проблем $bad" } else { 'ИТОГ: всё в порядке' }) $(if ($bad) { 'Red' } else { 'Green' })
+[IO.File]::WriteAllLines("$dir\report-$ver-$Mode$Name.txt", $report, (New-Object Text.UTF8Encoding($true)))

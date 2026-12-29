@@ -143,7 +143,14 @@ else {
   Verdict ($r.Count -eq 0) "правил kill switch осталось: $($r.Count)"
   Verdict (-not (Test-Path "$env:ProgramData\STunnel\killswitch.json")) 'запись о kill switch удалена'
   Verdict (-not (Test-Path "$env:ProgramData\STunnel\timezone.json")) "часовой пояс возвращён: $((Get-TimeZone).Id)"
-  Verdict ((Online) -ne '') 'обычный интернет работает'
+  $direct = Online
+  Verdict ($direct -ne '') 'обычный интернет работает'
+  # контроль: без туннеля проверка обязана увидеть пакеты мимо прокси, иначе её «OK» ничего не значат
+  $script:proxy = 'нет'; $n = $report.Count
+  Watch-Leak '5. Контроль: туннель выключен, проверка должна увидеть утечку' { } 8
+  $seen = @($report | Select-Object -Skip $n | Where-Object { $_ -match 'мимо прокси в интернет ушло' }).Count
+  while ($report.Count -gt $n) { $report.RemoveAt($n) }
+  Say ''; Verdict ($seen -gt 0) $(if ($seen) { 'контроль: без туннеля утечка замечена (красные строки выше — так и должно быть)' } else { 'контроль: проверка НЕ заметила прямой трафик, её результатам верить нельзя' })
 }
 Say ''
 $bad = @($report | Where-Object { $_ -match '^  ПЛОХО' }).Count

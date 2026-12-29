@@ -22,6 +22,15 @@ try {
     # код 7 — соединение запретила Windows, а не сторож успел закрыть программу
     Need (@($r -match '/7$').Count -gt 0) 'соединение запрещено фильтром'
   }
+  # файл списка повреждён или недописан — защита остаётся прежней
+  & netsh.exe advfirewall set allprofiles state off | Out-Null
+  foreach ($bad in '', '{"apps":[{"ty', 'null', '{}') { [IO.File]::WriteAllText("$dir\apps.json", $bad); Start-Sleep 5; Need (-not ((Code $exe) -match '^[1-5]')) "список повреждён ('$bad'): программа закрыта" }
+  # программа выбрана через ссылку на папку; файла в этот момент ещё нет
+  $real = Join-Path $base 'real'; $link = Join-Path $base 'link'; New-Item -ItemType Directory $real | Out-Null; New-Item -ItemType Junction -Path $link -Target $real | Out-Null
+  @{ apps = @(@{ type = 'dir'; path = $link; name = 'link' }) } | ConvertTo-Json -Depth 4 | Set-Content "$dir\apps.json" -Encoding UTF8; Start-Sleep 10
+  Copy-Item "$env:SystemRoot\System32\curl.exe" "$real\app.exe"; [void](Code "$link\app.exe"); Start-Sleep 5
+  foreach ($p in "$link\app.exe", "$real\app.exe") { $r = 1..3 | ForEach-Object { Code $p }; Need (-not ($r -match '^[1-5]') -and @($r -match '/7$').Count -gt 0) "программа по ссылке закрыта фильтром ($($r -join ' '))" }
+  & netsh.exe advfirewall set allprofiles state on | Out-Null
   # убрали из списка — снова работает
   '{"apps":[]}' | Set-Content "$dir\apps.json" -Encoding UTF8; Start-Sleep 12
   Need ((Code $exe) -match '^[1-5]') 'убрали из списка: интернет вернулся'

@@ -14,12 +14,18 @@ const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'st-'));
 const url = 'https://github.com/x/y/releases/download/1/a.zip';
 
 (async () => {
-  // пауза zapret при туннеле: с программами «Мимо прокси» — всегда, даже если пауза выключена в настройках
+  // пауза zapret: уже во время подключения (иначе прокси на порту 443 недоступен), даже если в старых настройках она выключена
   const { Bypass } = require('../src/bypass');
-  const paused = (state, cfg, excl) => new Bypass({ getCfg: () => cfg, setCfg() {}, log() {}, tunnelState: () => state, hasExclusions: () => excl }).zapretPaused();
-  assert.strictEqual(paused('off', {}, true), false); assert.strictEqual(paused('on', {}, false), true);
-  assert.strictEqual(paused('on', { pauseWithTunnel: false }, false), false); assert.strictEqual(paused('on', { pauseWithTunnel: false }, true), true);
+  const paused = (state) => new Bypass({ getCfg: () => ({ pauseWithTunnel: false }), setCfg() {}, log() {}, tunnelState: () => state }).zapretPaused();
+  assert.deepStrictEqual(['off', 'connecting', 'on', 'broken', 'error'].map(paused), [false, true, true, true, true]);
   console.log(' ok  zapret на паузе, пока включён туннель');
+
+  // настройки переживают обрыв записи: пустой или обрезанный файл — берём копию, список программ не теряется
+  const { saveJson, readJson } = require('../src/atomic');
+  const cfgFile = path.join(tmp(), 'settings.json'), cfg = { guardedApps: [{ type: 'exe', path: 'C:\\a.exe', name: 'a' }] };
+  assert.strictEqual(readJson(cfgFile), null); saveJson(cfgFile, cfg); assert.deepStrictEqual(readJson(cfgFile), cfg); assert.ok(!fs.existsSync(`${cfgFile}.new`));
+  for (const bad of ['', '\0\0\0\0', '{"guardedApps":[{"ty', 'null']) { fs.writeFileSync(cfgFile, bad); assert.deepStrictEqual(readJson(cfgFile), cfg); }
+  console.log(' ok  повреждённые настройки восстанавливаются из копии');
 
   // контрольная сумма
   const f = path.join(tmp(), 'a.zip'); fs.writeFileSync(f, 'данные');

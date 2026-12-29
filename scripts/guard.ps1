@@ -51,11 +51,18 @@ function Test-TunnelUp {
 
 function Read-Apps {
   if (-not (Test-Path -LiteralPath $AppsFile)) { return @() }
-  try { return @((Get-Content -Raw -LiteralPath $AppsFile -Encoding UTF8 | ConvertFrom-Json).apps) } catch { return @() }
+  # Повреждённый или недописанный файл — не пустой список: пустой снял бы защиту со всех программ
+  $j = Get-Content -Raw -LiteralPath $AppsFile -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
+  if ($null -eq $j -or $null -eq $j.PSObject.Properties['apps']) { throw 'список программ повреждён' }
+  return @($j.apps)
 }
 
-# «C:\PROGRA~1\...» и «C:\Program Files\...» — одна программа: Windows сравнивает полные имена
-function Get-LongPath([string]$path) { if ($path -notmatch '~') { return $path }; try { [IO.Path]::GetFullPath($path) } catch { $path } }
+# «C:\PROGRA~1\...», ссылка на папку и диск subst — это та же программа: Windows сравнивает настоящий путь к файлу
+function Get-LongPath([string]$path) {
+  try { if ('StGuardLock' -as [type]) { $r = [StGuardLock]::RealPath($path); if ($r) { return $r } } } catch {}
+  if ($path -notmatch '~') { return $path }
+  try { [IO.Path]::GetFullPath($path) } catch { $path }
+}
 
 function Add-Exe($t, [string]$path) {
   $path = Get-LongPath $path
@@ -80,7 +87,7 @@ function Get-Targets {
     if (-not $a -or -not $a.path) { continue }
     switch ([string]$a.type) {
       'exe' { Add-Exe $t ([string]$a.path) }
-      'dir' { if (Test-Path -LiteralPath $a.path) { Add-Folder $t ([string]$a.path) } }
+      'dir' { Add-Folder $t ([string]$a.path) } # папки сейчас нет (отключён диск) — всё равно следим за запуском из неё
       'pkg' {
         $m = [regex]::Match([string]$a.path, '^([A-Za-z0-9.-]+)_([a-z0-9]{13})$')
         if (-not $m.Success) { continue }
@@ -101,11 +108,19 @@ function New-Rule([string]$path) {
     -LocalAddress $LocalExceptTunnel -Enabled True -ErrorAction SilentlyContinue | Out-Null
 }
 
+# Правило без файла оставляем, если вся папка программы пропала (отключённый диск): она может вернуться
+function Test-Keep($t, [string]$k) {
+  if (-not (Test-Guarded $t $k)) { return $false }
+  if (Test-Path -LiteralPath $k) { return $true }
+  foreach ($d in $t.dirs) { if ($k.StartsWith($d + '\') -and -not (Test-Path -LiteralPath $d)) { return $true } }
+  return $false
+}
+
 function Sync-Rules($t) {
   $have = @{}
   foreach ($f in @(Get-NetFirewallRule -Group $Group -ErrorAction SilentlyContinue | Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue)) {
     $k = ([string]$f.Program).ToLower()
-    if (-not $k -or -not $t.exes.ContainsKey($k) -or $have.ContainsKey($k)) {
+    if (-not $k -or $have.ContainsKey($k) -or -not ($t.exes.ContainsKey($k) -or (Test-Keep $t $k))) {
       Remove-NetFirewallRule -Name $f.InstanceID -ErrorAction SilentlyContinue
     } else { $have[$k] = $true }
   }
@@ -143,7 +158,7 @@ function Sync-LockRules($t, [bool]$enabled) {
   $have = @{}
   foreach ($f in @(Get-NetFirewallRule -Group $LockGroup -ErrorAction SilentlyContinue | Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue)) {
     $k = ([string]$f.Program).ToLower()
-    if (-not $k -or -not $t.exes.ContainsKey($k) -or $have.ContainsKey($k)) {
+    if (-not $k -or $have.ContainsKey($k) -or -not ($t.exes.ContainsKey($k) -or (Test-Keep $t $k))) {
       Remove-NetFirewallRule -Name $f.InstanceID -ErrorAction SilentlyContinue
     } else { $have[$k] = $true }
   }
@@ -183,6 +198,17 @@ public static class StGuardLock {
   [DllImport("fwpuclnt.dll")] static extern uint FwpmTransactionBegin0(IntPtr e, uint flags);
   [DllImport("fwpuclnt.dll")] static extern uint FwpmTransactionCommit0(IntPtr e);
   [DllImport("fwpuclnt.dll", CharSet = CharSet.Unicode)] static extern uint FwpmGetAppIdFromFileName0(string file, out IntPtr blob);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateFile(string name, uint access, uint share, IntPtr sec, uint mode, uint flags, IntPtr template);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern uint GetFinalPathNameByHandle(IntPtr h, System.Text.StringBuilder path, uint len, uint flags);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+  // Настоящий путь: без сокращений, ссылок на папки и дисков subst. Нет файла — null
+  public static string RealPath(string path) {
+    IntPtr h = CreateFile(path, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero); if (h.ToInt64() == -1) return null;
+    try {
+      var b = new System.Text.StringBuilder(32768); uint n = GetFinalPathNameByHandle(h, b, (uint)b.Capacity, 0); if (n == 0 || n >= b.Capacity) return null;
+      string r = b.ToString(); return r.StartsWith(@"\\?\UNC\") ? @"\\" + r.Substring(8) : r.StartsWith(@"\\?\") ? r.Substring(4) : r;
+    } finally { CloseHandle(h); }
+  }
   static readonly Guid V4 = new Guid("c38d57d1-05a7-4c33-904f-7fbceee60e82"), V6 = new Guid("4a72393b-319f-44bc-84c3-ba54dcb3b6b4");
   static readonly Guid APP = new Guid("d78e1e87-8644-4ea5-9437-d809ecefc971"), LOCAL = new Guid("d9ee00de-c1ef-4617-bfe3-ffd8f5a08957"), FLAGS = new Guid("632ce23b-5167-435c-86d7-e903684aa80c");
   static IntPtr current; static readonly List<IntPtr> mem = new List<IntPtr>();
@@ -232,14 +258,15 @@ public static class StGuardLock {
 }
 '@
 $WfpKey = ''
+try { Add-Type -TypeDefinition $WfpCode } catch { Log 'error' ('Второй замок: ' + $_.Exception.Message) }
 function Sync-Wfp($t, [bool]$full) {
-  $exes = @($t.exes.Values | Sort-Object)
+  # файла ещё нет (диск подключат позже, программа обновляется) — фильтр для него поставим, как только он появится
+  $exes = @($t.exes.Values | Where-Object { Test-Path -LiteralPath $_ } | Sort-Object)
   $key = "$full|" + ($exes -join '|')
   if ($key -eq $script:WfpKey) { return }
   try {
-    if (-not ('StGuardLock' -as [type])) { Add-Type -TypeDefinition $WfpCode }
     $n = [StGuardLock]::Apply([string[]]$exes, '172.31.249.1', 'fdfe:5354:4e4c:1::1', $full)
-    $script:WfpKey = $key
+    $script:WfpKey = $(if ($n -eq $exes.Count) { $key } else { '' }) # не все встали — повторим
     Log 'filters' "$n$(if ($full) { ' полностью' })"
   } catch { Log 'error' ('Второй замок: ' + $_.Exception.Message) }
 }
@@ -252,8 +279,8 @@ Remove-NetFirewallRule -Group $OldGroup -ErrorAction SilentlyContinue
 Register-CimIndicationEvent -ClassName Win32_ProcessStartTrace -SourceIdentifier stunnel_guard | Out-Null
 Log 'started' $PID
 
-$t = $null
-$stamp = -1
+$t = @{ exes = @{}; dirs = @(); rx = @() }
+$stamp = -1; $badStamp = -1
 $lastScan = [datetime]::MinValue
 $downSince = Get-Date   # при старте туннеля ещё нет — через 5 секунд закроем выбранные приложения
 $swept = $false
@@ -264,12 +291,15 @@ while ($true) {
     $s = 0
     if (Test-Path -LiteralPath $AppsFile) { $s = (Get-Item -LiteralPath $AppsFile).LastWriteTimeUtc.Ticks }
     if ($s -ne $stamp -or ((Get-Date) - $lastScan).TotalMinutes -ge $RescanMinutes) {
-      $stamp = $s
-      $t = Get-Targets
-      Sync-Wfp $t ([bool]$locked)
-      Sync-Rules $t
-      Sync-LockRules $t ([bool]$locked)
-      $lastScan = Get-Date
+      $new = $null
+      try { $new = Get-Targets } catch { if ($badStamp -ne $s) { $badStamp = $s; Log 'error' ('Список программ не прочитан, действует прежний: ' + $_.Exception.Message) } }
+      if ($new) {
+        $t = $new; $stamp = $s
+        Sync-Wfp $t ([bool]$locked)
+        Sync-Rules $t
+        Sync-LockRules $t ([bool]$locked)
+        $lastScan = Get-Date
+      }
     }
 
     # Туннель пропал больше чем на 5 секунд -> закрываем выбранные приложения.
@@ -310,6 +340,7 @@ while ($true) {
             Log 'closed' $p.ExecutablePath
           }
           $k = $p.ExecutablePath.ToLower()
+          Sync-Wfp $t ([bool]$locked)              # файл мог появиться только что
           if (-not $t.exes.ContainsKey($k)) {      # новый .exe (обновление) — сразу правило
             Add-Exe $t $p.ExecutablePath
             if ($t.exes.ContainsKey($k)) { Sync-Wfp $t ([bool]$locked); New-Rule $p.ExecutablePath; New-LockRule $p.ExecutablePath ([bool]$locked); Log 'rule' $p.ExecutablePath }

@@ -104,7 +104,6 @@ class Bypass extends EventEmitter {
    * @param {(patch:object) => void} o.setCfg
    * @param {(line:string) => void} o.log
    * @param {() => string} o.tunnelState
-   * @param {() => boolean} o.hasExclusions
    */
   constructor(o) {
     super();
@@ -379,13 +378,13 @@ for ($i = 0; $i -lt 40; $i++) { [StHide]::Hide('zapret:'); Start-Sleep -Millisec
   }
 
   // ---------- публичные действия ----------
-  /** Нужно ли сейчас держать zapret на паузе из-за туннеля. */
-  zapretPaused() {
-    const c = this.getCfg();
-    // Пакеты, которые zapret отправляет заново, Windows приписывает системе (System), и блокировка мимо туннеля
-    // их отбрасывает: программы «Мимо прокси» остались бы без интернета. Поэтому с ними пауза обязательна.
-    return this.tunnelState() === 'on' && (c.pauseWithTunnel !== false || this.hasExclusions());
-  }
+  /**
+   * Нужно ли сейчас держать zapret на паузе из-за туннеля.
+   * Пока туннель включён, пауза обязательна: пакеты, которые zapret отправляет заново, Windows приписывает
+   * системе (System), и блокировка мимо туннеля их отбрасывает. Без интернета остались бы программы
+   * «Мимо прокси», а при прокси на порту 443 или 80 — и само ядро, поэтому пауза начинается ещё до подключения.
+   */
+  zapretPaused() { return this.tunnelState() !== 'off'; }
 
   /** Привести процессы к настройкам: включено ли, какие компоненты, пауза из-за туннеля. */
   apply() {

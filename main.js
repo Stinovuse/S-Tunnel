@@ -93,19 +93,21 @@ tunnel.on('stack-fallback', () => {
 });
 
 // ---- «Обход»: zapret (Discord, YouTube) + TG WS Proxy (Telegram) ----
+// Для «Обхода» туннель выключен, если обычный интернет открыт — в том числе после ошибки подключения
+const bypassSees = () => (tunnel.state === 'error' && !tunnel.closed ? 'off' : tunnel.state);
 const bypass = ctx.bypass = new Bypass({
   log,
   getCfg: () => loadSettings().bypass,
   setCfg: (patch) => { const s = loadSettings(); s.bypass = { ...s.bypass, ...patch }; saveSettings(s); },
-  tunnelState: () => tunnel.state,
-  hasExclusions: () => loadSettings().excludedApps.length > 0,
+  tunnelState: bypassSees,
 });
 bypass.on('status', (st) => { ctx.send('bypass', st); if (loadSettings().mode === 'bypass') ctx.tray.update(); });
 // туннель включился или выключился — ставим zapret на паузу или возвращаем
-let wasOn = false;
-tunnel.on('state', ({ state }) => {
-  if (!['on', 'off'].includes(state) || (state === 'on') === wasOn) return;
-  wasOn = state === 'on';
+let wasOff = true;
+tunnel.on('state', () => {
+  const off = bypassSees() === 'off';
+  if (off === wasOff) return;
+  wasOff = off;
   if (loadSettings().bypass.enabled) bypass.apply().catch(() => {});
 });
 async function setBypassEnabled(on) {

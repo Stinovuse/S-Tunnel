@@ -8,7 +8,7 @@ const { Bypass, BASE, TG_EXE, ZAPRET_DIR } = require('../src/bypass');
 const protect = require('../src/protect');
 (async () => {
   let cfg = { zapretVersion: '1.0', tgVersion: '1.0' };
-  const b = new Bypass({ getCfg: () => cfg, setCfg: (p) => { cfg = { ...cfg, ...p }; }, log: (l) => console.log('    ', l), tunnelState: () => 'off', hasExclusions: () => false });
+  const b = new Bypass({ getCfg: () => cfg, setCfg: (p) => { cfg = { ...cfg, ...p }; }, log: (l) => console.log('    ', l), tunnelState: () => 'off' });
   // папка прежней версии: открыта, внутри свой список и чужой файл
   fs.mkdirSync(path.join(ZAPRET_DIR, 'lists'), { recursive: true });
   fs.writeFileSync(path.join(ZAPRET_DIR, 'lists', 'list-general-user.txt'), 'my-site.example\r\n');

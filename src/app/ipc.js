@@ -9,7 +9,7 @@ const { setAutostart, widgetShortcut } = require('./system');
 
 const IPV4 = /^\d{1,3}(\.\d{1,3}){3}$/;
 const FLAGS = ['allowLan', 'syncTimezone', 'fakeIp', 'fastStack', 'hideLocation', 'askPlace', 'startMini', 'widgetTop'];
-const BYPASS_FLAGS = ['enabled', 'zapret', 'tg', 'pauseWithTunnel', 'autoUpdate'];
+const BYPASS_FLAGS = ['enabled', 'zapret', 'tg', 'autoUpdate'];
 /** Перенести из присланного только известные выключатели. */
 const copyFlags = (to, from, keys) => { for (const k of keys) if (typeof from[k] === 'boolean') to[k] = from[k]; };
 

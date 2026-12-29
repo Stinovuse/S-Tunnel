@@ -11,6 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const firewall = require('./firewall');
+const { writeAtomic } = require('./atomic');
 const { scanDir, lc, isInside, pkgPathRegex } = require('./appscan');
 
 const RESCAN_MS = 10 * 60 * 1000;
@@ -103,7 +104,7 @@ class AppGuard extends EventEmitter {
     if (process.platform !== 'win32') return;
     fs.mkdirSync(STATE_DIR, { recursive: true });
     const apps = this.getApps().map(({ type, path: p, name }) => ({ type, path: p, name }));
-    fs.writeFileSync(APPS_FILE, JSON.stringify({ apps }, null, 2));
+    writeAtomic(APPS_FILE, JSON.stringify({ apps }, null, 2));
     this.cache = null;
     await this.targets(true).catch(() => {});
   }

@@ -451,7 +451,8 @@ foreach ($v in 1, 2, 4) {
 }
 $names = @(@($fw.Rules) | Where-Object { $_.Grouping -eq '${GROUP}' -and $_.Enabled } | ForEach-Object { $_.Name })
 $blockNames = @(@($fw.Rules) | Where-Object { $_.Grouping -eq '${GROUP}' -and $_.Enabled -and $_.Action -eq 0 } | ForEach-Object { $_.Name })
-$fastMode = ${direct === undefined ? "@($blockNames | Where-Object { $_ -like 'STunnel: запрет мимо туннеля*' }).Count -gt 0" : direct ? '$false' : '$true'}
+$fastMode = ${direct === undefined ? `@($blockNames | Where-Object { $_ -like 'STunnel: запрет мимо туннеля*' }).Count -gt 0
+if (-not $fastMode) { ${STATE_PS}; try { $st = Get-Content -Raw -Path $state | ConvertFrom-Json; if ($null -ne $st.slow -and -not $st.slow) { $fastMode = $true } } catch {} } # правила мог кто-то удалить` : direct ? '$false' : '$true'}
 $needed = @('STunnel: ядро -> прокси', 'STunnel: трафик внутри туннеля')
 if ($fastMode) { $needed += @('STunnel: запрет мимо туннеля (TCP)', 'STunnel: запрет мимо туннеля (UDP)', 'STunnel: запрет мимо туннеля (все протоколы)') }
 foreach ($need in $needed) {

@@ -5,6 +5,7 @@ const path = require('path');
 const { safeStorage } = require('electron');
 const { PROTOCOLS } = require('../core-config');
 const { validateAppPath, validateAppDir, validatePfn } = require('../appscan');
+const { saveJson, readJson } = require('../atomic');
 const { userDir } = require('./paths');
 
 const FILE = path.join(userDir, 'settings.json');
@@ -14,19 +15,17 @@ const DEFAULTS = {
   winBox: null, miniBox: null, startMini: false, widgetTop: false, // размеры окна и виджета; виджет — то же окно, только маленькое
   bypass: {},
 };
-const BYPASS_DEFAULTS = { enabled: false, zapret: true, tg: true, strategy: 'general.bat', pauseWithTunnel: true, autoUpdate: true,
+const BYPASS_DEFAULTS = { enabled: false, zapret: true, tg: true, strategy: 'general.bat', autoUpdate: true,
   zapretVersion: '', tgVersion: '', lastCheck: 0 };
 
 let version = 0; // растёт при каждом сохранении: по нему журнал узнаёт, что пора перечитать секреты
 
 function loadSettings() {
-  let s;
-  try {
-    const raw = JSON.parse(fs.readFileSync(FILE, 'utf8'));
-    s = { ...DEFAULTS, ...raw };
-    // до 0.17 был один флажок «Запуск с Windows и автоподключение»
-    if (!('autostart' in raw)) s.autostart = !!raw.autoConnect;
-  } catch { return { ...DEFAULTS, bypass: { ...BYPASS_DEFAULTS } }; }
+  const raw = readJson(FILE);
+  if (!raw) return { ...DEFAULTS, guardedApps: [], excludedApps: [], bypass: { ...BYPASS_DEFAULTS } };
+  const s = { ...DEFAULTS, ...raw };
+  // до 0.17 был один флажок «Запуск с Windows и автоподключение»
+  if (!('autostart' in raw)) s.autostart = !!raw.autoConnect;
   // mode: 'full' — прокси + обход; 'bypass' — только обход (zapret и Telegram), без прокси
   if (!['full', 'bypass'].includes(s.mode)) s.mode = 'full';
   // миграция со старой версии, где был флажок tls
@@ -42,7 +41,7 @@ function loadSettings() {
 
 function saveSettings(s) {
   fs.mkdirSync(userDir, { recursive: true });
-  fs.writeFileSync(FILE, JSON.stringify(s, null, 2));
+  saveJson(FILE, s);
   version += 1;
 }
 

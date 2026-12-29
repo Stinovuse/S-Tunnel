@@ -256,7 +256,7 @@ class Tunnel extends EventEmitter {
         step('сброс старых соединений', this.resetOldConnections()),
         this.afterConnect ? step('часовой пояс', this.afterConnect().catch((e) => this.log(`После подключения: ${e.message}`))) : null,
         step('проверка стека', this.probe()),
-        step('второй замок', Promise.race([locked, new Promise((r) => setTimeout(r, 10000).unref())])),
+        step('второй замок', Promise.race([locked, new Promise((r) => setTimeout(r, 9000).unref())])),
       ]);
       alive();
       // Через туннель не открылось ничего: виноват прокси или быстрый стек? Прокси ядро проверяет само

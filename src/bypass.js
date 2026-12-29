@@ -382,7 +382,9 @@ for ($i = 0; $i -lt 40; $i++) { [StHide]::Hide('zapret:'); Start-Sleep -Millisec
   /** Нужно ли сейчас держать zapret на паузе из-за туннеля. */
   zapretPaused() {
     const c = this.getCfg();
-    return c.pauseWithTunnel !== false && this.tunnelState() === 'on' && !this.hasExclusions();
+    // Пакеты, которые zapret отправляет заново, Windows приписывает системе (System), и блокировка мимо туннеля
+    // их отбрасывает: программы «Мимо прокси» остались бы без интернета. Поэтому с ними пауза обязательна.
+    return this.tunnelState() === 'on' && (c.pauseWithTunnel !== false || this.hasExclusions());
   }
 
   /** Привести процессы к настройкам: включено ли, какие компоненты, пауза из-за туннеля. */

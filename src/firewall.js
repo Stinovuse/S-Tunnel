@@ -237,7 +237,11 @@ Add-FwIn 'STunnel: ядро <- программы (стек mixed)' ${q(o.corePa
 ${o.allowLan ? `Add-FwRule 'STunnel: локальная сеть' '' 256 ${q(LAN.join(','))} '' '' ''` : ''}
 ${o.allowLan ? `# Локальная сеть разрешена, но спрашивать у роутера внешний IP (UPnP/SSDP, NAT-PMP/PCP) нельзя:
 # так торрент-клиенты и игры узнают ваш реальный IP в обход прокси. Запрет сильнее разрешения.
-Add-FwBlock 'STunnel: запрет UPnP/NAT-PMP (внешний IP у роутера)' 17 '*' ${q(LAN.join(','))} '1900,5351'` : ''}
+Add-FwBlock 'STunnel: запрет UPnP/NAT-PMP (внешний IP у роутера)' 17 '*' ${q(LAN.join(','))} '1900,5351'
+# И спрашивать адреса сайтов у роутера мимо туннеля нельзя: их увидит провайдер. Пока S Tunnel открыт, это держит
+# и второй замок, но если программу закроют аварийно, останется только это правило.
+Add-FwBlock 'STunnel: запрет DNS роутера (UDP)' 17 ${q(local)} ${q(LAN.join(','))} '53,853'
+Add-FwBlock 'STunnel: запрет DNS роутера (TCP)' 6 ${q(local)} ${q(LAN.join(','))} '53,853'` : ''}
 if ($fast) {
   Add-FwBlock 'STunnel: запрет мимо туннеля (TCP)' 6 ${q(local)} ${q(remote)} ''
   Add-FwBlock 'STunnel: запрет мимо туннеля (UDP)' 17 ${q(local)} ${q(remote)} '1-66,68-546,548-65535'

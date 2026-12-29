@@ -65,7 +65,7 @@ module.exports = function createAppLists(ctx) {
       ctx.tunnel.log('Список исключений изменён — перезапускаю ядро (интернет на пару секунд заблокирован, утечки нет)…');
       await ctx.tunnel.connect(connectionSettings(), { force: true }).catch(() => {});
     }
-    // с исключениями zapret нужен и при включённом туннеле — пересматриваем паузу
+    // программы «Мимо прокси» и zapret при включённом туннеле несовместимы — пересматриваем паузу
     if (loadSettings().bypass.enabled) ctx.bypass.apply().catch(() => {});
   }
 

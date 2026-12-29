@@ -14,6 +14,13 @@ const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'st-'));
 const url = 'https://github.com/x/y/releases/download/1/a.zip';
 
 (async () => {
+  // пауза zapret при туннеле: с программами «Мимо прокси» — всегда, даже если пауза выключена в настройках
+  const { Bypass } = require('../src/bypass');
+  const paused = (state, cfg, excl) => new Bypass({ getCfg: () => cfg, setCfg() {}, log() {}, tunnelState: () => state, hasExclusions: () => excl }).zapretPaused();
+  assert.strictEqual(paused('off', {}, true), false); assert.strictEqual(paused('on', {}, false), true);
+  assert.strictEqual(paused('on', { pauseWithTunnel: false }, false), false); assert.strictEqual(paused('on', { pauseWithTunnel: false }, true), true);
+  console.log(' ok  zapret на паузе, пока включён туннель');
+
   // контрольная сумма
   const f = path.join(tmp(), 'a.zip'); fs.writeFileSync(f, 'данные');
   const sum = crypto.createHash('sha256').update('данные').digest('hex');

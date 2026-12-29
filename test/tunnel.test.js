@@ -10,7 +10,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 let ks = false;
 const slow = async (v) => { await wait(20); return v; };
 const stub = (f, o) => { const id = require.resolve(f); require.cache[id] = { id, filename: id, loaded: true, exports: { ...o } }; };
-stub('../src/firewall', { isActive: () => slow(ks), killSwitchStatus: () => slow({ ok: ks }), enable: async () => { await wait(60); ks = true; return 'ok: правила'; }, disable: async () => { await wait(10); ks = false; }, cleanupTunAddresses: () => slow(), killOldConnections: async () => 0, resetConnections: async () => 0 });
+stub('../src/firewall', { isActive: () => slow(ks), killSwitchStatus: () => slow({ ok: ks, closed: ks }), enable: async () => { await wait(60); ks = true; return 'ok: правила'; }, disable: async () => { await wait(10); ks = false; }, cleanupTunAddresses: () => slow(), killOldConnections: async () => 0, resetConnections: async () => 0 });
 stub('../src/leakcheck', { ownIPv4: () => slow('9.9.9.9'), ownIPv6: () => [], runAll: async () => [] });
 const { Tunnel } = require('../src/tunnel');
 

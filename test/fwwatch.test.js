@@ -18,9 +18,10 @@ assert.strictEqual(problem('мусор', false), null);
 (async () => {
   let text = reg({ on: 0 }), fixed = 0, on = 0, told = 0, ok = true;
   const t = { gen: 1, fwParams: {}, guarded: () => ok, log() {}, repairKillSwitch: async () => { fixed++; return true; } };
-  const w = new FirewallWatch({ tunnel: t, onFix: () => told++ }); w.read = async () => text; w.turnOn = async () => { on++; };
+  const w = new FirewallWatch({ tunnel: t, onFix: () => told++ }); w.read = async () => text; w.turnOn = async () => { on++; }; let shut = 0; w.shut = async () => { shut++; };
   assert.strictEqual(await w.tick(), true); assert.deepStrictEqual([fixed, on, told], [1, 1, 1]);
   await w.tick(); await w.tick(); assert.strictEqual(fixed, 3); await w.tick(); assert.strictEqual(fixed, 3, 'не чаще раза в 10 секунд, если ломают снова и снова'); assert.strictEqual(told, 1);
+  assert.strictEqual(shut, 0); text = reg({ rules: '' }); w.fixes = []; await w.tick(); assert.deepStrictEqual([fixed, shut], [4, 1]); fixed = 3;
   text = reg(); w.fixes = []; await w.tick(); assert.strictEqual(fixed, 3);
   // пока читали реестр, нажали «Отключить»: чинить уже нельзя, иначе интернет остался бы закрытым
   text = reg({ on: 0 }); w.read = async () => { t.gen++; return text; }; await w.tick(); assert.strictEqual(fixed, 3);

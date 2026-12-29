@@ -293,7 +293,7 @@ class Tunnel extends EventEmitter {
       this.gen += 1; gen = this.gen; // ядро останавливаем сами: это не сбой, перезапускать его не нужно
       this.killCore();
       // kill switch оставляем включённым: лучше без интернета, чем с утечкой
-      const closed = (await firewall.killSwitchStatus().catch(() => ({ ok: false }))).ok; // смотрим сами правила, а не запись о них
+      const closed = (await firewall.killSwitchStatus().catch(() => ({ closed: false }))).closed; // смотрим сами правила, а не запись о них
       if (this.gen !== gen) return;
       if (e.dead) this.deadTries += 1;
       this.setState('error', { lastError: e.dead ? `${e.message}, пробую снова` : e.message, closed });

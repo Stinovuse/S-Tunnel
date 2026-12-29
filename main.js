@@ -599,7 +599,7 @@ function setAutostart(on) {
 // Осталась ли блокировка после сбоя и держит ли она на самом деле (брандмауэр могли сбросить)
 async function leftover() {
   if (tunnel.state !== 'off' || !(await firewall.isActive().catch(() => false))) return { killSwitchLeft: false };
-  return { killSwitchLeft: true, killSwitchHolds: (await firewall.killSwitchStatus().catch(() => ({ ok: false }))).ok };
+  return { killSwitchLeft: true, killSwitchHolds: (await firewall.killSwitchStatus().catch(() => ({ closed: false }))).closed };
 }
 ipcMain.handle('get-init', async () => ({
   settings: publicSettings(loadSettings()),

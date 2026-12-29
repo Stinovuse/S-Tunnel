@@ -432,7 +432,8 @@ ConvertTo-Json -Compress -InputObject $out`, 120000);
 
 /**
  * Kill switch на месте? Брандмауэр включён во всех профилях, исходящие по умолчанию — Block,
- * и на месте ключевые правила S Tunnel. -> { ok, detail }
+ * и на месте ключевые правила S Tunnel. -> { ok, detail, closed }
+ * closed: прямой выход закрыт, даже если не хватает дополнительного правила (оно осталось от прошлой версии)
  */
 async function killSwitchStatus() {
   const r = await runPsFree(`$fw = New-Object -ComObject HNetCfg.FwPolicy2
@@ -452,7 +453,8 @@ foreach ($need in $needed) {
   if ($names -notcontains $need) { $problems += ('нет правила «' + $need + '»') }
 }
 $problems -join '; '`, 30000);
-  return { ok: !r, detail: r || 'брандмауэр включён, исходящие мимо туннеля заблокированы' };
+  const left = r.split('; ').filter((x) => x && x !== 'нет правила «STunnel: запрет мимо туннеля (все протоколы)»');
+  return { ok: !r, closed: !left.length, detail: r || 'брандмауэр включён, исходящие мимо туннеля заблокированы' };
 }
 
 /** Состояние фоновой задачи «S Tunnel Guard»: Running / Ready / Disabled / missing */

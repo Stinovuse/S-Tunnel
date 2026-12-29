@@ -4,7 +4,7 @@
 // или при обычном интернете, когда туннель выключен. Если туннель был включён, при установке
 // kill switch остаётся включённым, а новая версия после запуска сама подключается снова —
 // окна с реальным IP не возникает. Если туннель был выключен — просто перезапуск без подключения.
-const { app } = require('electron');
+const { app, Notification } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -92,6 +92,7 @@ class Updater {
    */
   async install(onBeforeQuit) {
     if (this.status.state !== 'ready') return;
+    this.set({ state: 'installing' });
     // Установщик скачан в папку, куда может писать любая ваша программа, а запускается от администратора.
     // Поэтому копия кладётся в закрытую папку, сверяется с суммой из релиза ещё раз, и запускается именно она.
     try {
@@ -109,6 +110,12 @@ class Updater {
       return;
     }
     if (this.tunnel.state !== 'off') { try { fs.writeFileSync(this.flagPath, '1'); } catch {} }
+    // Дальше окно закроется, и какое-то время S Tunnel на экране не будет: предупреждаем заранее
+    if (Notification.isSupported()) {
+      new Notification({ title: `S Tunnel обновляется до версии ${this.status.available}`,
+        body: `Окно откроется само, это займёт до минуты. Если Windows спросит разрешение, нажмите «Да».${this.tunnel.state === 'off' ? '' : ' До этого интернет закрыт.'}` }).show();
+    }
+    await new Promise((r) => setTimeout(r, 1500)); // чтобы текст успели увидеть
     onBeforeQuit();
     setImmediate(() => autoUpdater.quitAndInstall(true, true));
   }

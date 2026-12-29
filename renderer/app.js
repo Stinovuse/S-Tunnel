@@ -5,7 +5,7 @@
   const render = mountView($('view'), $('root'));
   const S = {
     // из главного процесса
-    settings: {}, tunnel: 'off', lastError: '', leaks: [], checkedAt: 0, health: null, phase: 0, left: false, places: { zone: Intl.DateTimeFormat().resolvedOptions().timeZone },
+    settings: {}, tunnel: 'off', lastError: '', leaks: [], checkedAt: 0, health: null, phase: 0, left: false, closed: true, places: { zone: Intl.DateTimeFormat().resolvedOptions().timeZone },
     programs: [], guarded: [], excluded: [], guard: null, byp: null, upd: { state: 'idle', version: '' }, log: [], max: false, ip: '',
     // только этого окна
     tab: 'home', sub: '', open: '', planet: false, held: false, query: '', picked: {}, installed: null, form: {}, saved: true, done: false, pass: false, stopping: false, sure: 0, checking: false, copied: false, legacy: false, sp: null, spRun: false, dns: null,
@@ -23,7 +23,7 @@
     const { st } = readStatus(S);
     if (S.settings.mode === 'bypass') { if (S.byp && !S.byp.busy) await bypassCall(() => api.bypassSet({ enabled: !S.byp.cfg.enabled })); return; }
     if (S.stopping) return;
-    if (st === 'off' || (st === 'fail' && !S.left)) {
+    if (st === 'off' || st === 'fail') { // после сбоя кнопка подключает прокси, а не открывает обычный интернет
       if (!S.settings.host) { set({ tab: 'settings', sub: 'proxy' }); toast('Укажите адрес и порт прокси'); return; }
       try { await api.connect(); } catch (e) { toast(cleanErr(e)); }
     } else {
@@ -131,6 +131,7 @@
     const flat = rows.map((r, i) => { const b = blank; return { name: r.name, text: b ? (wait ? 'Проверяю' : 'Не проверено') : r.detail.charAt(0).toUpperCase() + r.detail.slice(1), color: b ? (wait ? '#aebeff' : '#7584ab') : r.ok && !r.warn ? green : amber, icon: b ? (wait ? LOAD : DASH) : r.ok && !r.warn ? OK : WARN, spin: b && wait ? 's6-spin' : '', edge: i ? 'border-top-width: 1px' : 'border-top: 0 !important',
       fill: b ? (wait ? '#3d4f94' : '#1a2446') : r.ok && !r.warn ? '#2f8f55' : '#a8743a', line: b ? (wait ? '#aebeff' : '#33426f') : r.ok && !r.warn ? green : amber }; });
     const problem = S.health?.problems?.[0] || '';
+    const shut = S.left || S.closed; // при ошибке до включения защиты интернет ещё открыт
 
     // программы
     const apps = tab === 'apps' ? allApps() : [], busyApps = !!S.appBusy;
@@ -145,8 +146,8 @@
     const has = (k) => set0[k] !== false, opt = { start: !!set0.autostart, auto: !!set0.autoConnect, tz: has('syncTimezone'), geo: has('hideLocation'), place: has('askPlace'), dns: has('fakeIp'), stack: has('fastStack'), lan: !!set0.allowLan, mini: !!set0.startMini, top: !!set0.widgetTop, zap: !!bc.zapret, tg: !!bc.tg, pause: bc.pauseWithTunnel !== false, upd: bc.autoUpdate !== false };
     const key = { start: 'autostart', auto: 'autoConnect', tz: 'syncTimezone', geo: 'hideLocation', place: 'askPlace', dns: 'fakeIp', stack: 'fastStack', lan: 'allowLan', mini: 'startMini', top: 'widgetTop' }, bk = { zap: 'zapret', tg: 'tg', pause: 'pauseWithTunnel', upd: 'autoUpdate' };
     const flip = { ...Object.fromEntries(Object.entries(key).map(([k, id]) => [k, () => prefs({ [id]: !opt[k] }, ['dns', 'stack', 'lan'].includes(k))])), ...Object.fromEntries(Object.entries(bk).map(([k, id]) => [k, () => bypassCall(() => api.bypassSet({ [id]: !opt[k] }))])) };
-    const u = S.upd, upd = { idle: ['Обновления проверяются автоматически', 'Проверить'], checking: ['Проверяю обновления', 'Проверяю'], latest: ['Установлена последняя версия', 'Проверить'], available: [`Доступна версия ${u.available}`, 'Скачать'], downloading: [`Скачиваю, ${u.percent || 0}%`, 'Скачиваю'], ready: [`Версия ${u.available} готова`, 'Установить'], error: [u.error || 'Не получилось проверить', 'Повторить'] }[u.state] || ['', 'Проверить'];
-    const sp = S.sp, lowMode = only || planet ? '' : bad && !S.left ? 'free' : lost ? 'again' : on || S.spRun ? 'speed' : '';
+    const u = S.upd, upd = { idle: ['Обновления проверяются автоматически', 'Проверить'], checking: ['Проверяю обновления', 'Проверяю'], latest: ['Установлена последняя версия', 'Проверить'], available: [`Доступна версия ${u.available}`, 'Скачать'], downloading: [`Скачиваю, ${u.percent || 0}%`, 'Скачиваю'], ready: [`Версия ${u.available} готова`, 'Установить'], installing: [`Устанавливаю ${u.available}. Окно закроется и откроется само, это до минуты`, 'Устанавливаю'], error: [u.error || 'Не получилось проверить', 'Повторить'] }[u.state] || ['', 'Проверить'];
+    const sp = S.sp, lowMode = planet ? '' : bad && (S.left || (S.closed && !only)) ? 'free' : only ? '' : lost ? 'again' : on || S.spRun ? 'speed' : '';
 
     const scope = {
       lit: `rgb(${lit.join(', ')})`, ...shutter(now, only, bypOn), desk, small, mini, roomy: !mini, kind: L.kind, u: L.u.toFixed(3), miniL: L.left || 0, cvW: L.cv ? `${L.cv}px` : '100%', cvH: L.cv ? `${L.cv}px` : '100%', stageL: NAV, stageR: L.panel || 0, sky: `radial-gradient(${Math.round(L.w * (desk ? 0.8 : 1.2))}px ${Math.round(L.h * (desk ? 0.95 : 0.59))}px at ${desk ? 16 : 22}% 6.4%, #16204a 0%, #0d1530 46%, #0a1020 100%)`,
@@ -154,8 +155,8 @@
       winMin: () => api.win('min'), winMax: () => api.win('max'), winMini: () => { set({ planet: false }); api.win('mini'); }, winBig: () => api.win('big'), winClose: () => api.win('close'), maxLabel: S.max ? 'Вернуть размер' : 'Развернуть', maxIcon: S.max ? 'M4 4V2h6v6H8M2 4h6v6H2z' : 'M2.5 2.5h7v7h-7z',
       // виджет
       short: S.sure && mini ? (L.kind === 'square' ? 'Отключу?' : 'Отключить?') : only ? (bypOn ? 'Обход включён' : 'Обход выключен') : S.stopping ? 'Отключаю…' : { off: 'Отключено', connecting: 'Включаю', on: 'Защищено', warn: 'Проблема', fail: S.left ? 'Закрыто' : 'Нет ответа', lost: 'Нет связи' }[st],
-      miniPlace: S.sure && mini ? (L.kind === 'square' ? 'Ещё раз' : 'Нажмите ещё раз') : only ? 'IP не скрыт' : st === 'on' ? place.city : conn ? `Шаг ${step + 1} из 3` : st === 'warn' ? 'Откройте окно' : off ? 'IP не скрыт' : 'Интернет закрыт',
-      miniGuard: S.sure && mini ? 'Сайты увидят ваш IP' : only ? '' : { off: '', connecting: 'Интернет закрыт', on: 'Утечек нет', warn: '', fail: 'IP не раскрыт', lost: 'IP не раскрыт' }[st], miniHint: 'Перетащите в удобное место, потяните за край, чтобы изменить размер',
+      miniPlace: S.sure && mini ? (L.kind === 'square' ? 'Ещё раз' : 'Нажмите ещё раз') : only ? 'IP не скрыт' : st === 'on' ? place.city : conn ? `Шаг ${step + 1} из 3` : st === 'warn' ? 'Откройте окно' : off || (bad && !shut) ? 'IP не скрыт' : 'Интернет закрыт',
+      miniGuard: S.sure && mini ? 'Сайты увидят ваш IP' : only ? '' : { off: '', connecting: 'Интернет закрыт', on: 'Утечек нет', warn: '', fail: shut ? 'IP не раскрыт' : '', lost: 'IP не раскрыт' }[st], miniHint: 'Перетащите в удобное место, потяните за край, чтобы изменить размер',
       // планета
       planet, canLook: !mini && !planet && (desk || tab === 'home'), lookR: desk ? (L.panel || 0) + 16 : 14, lookT: 52, zoomR: desk ? 20 : 14, globeLabel: on ? `Планета: линия от вас до прокси, ${place.city}` : 'Планета', globeCursor: up ? 'pointer' : !planet ? 'default' : S.held ? 'grabbing' : 'grab',
       openPlanet: () => { globe.openPlanet(L.r0); set({ planet: true }); }, closePlanet: () => { globe.over = null; set({ planet: false }); }, closer: () => globe.zoomBy(1.3), farther: () => globe.zoomBy(1 / 1.3),
@@ -166,10 +167,10 @@
       // статус
       swap: ['off', 'connecting', 'on', 'fail', 'warn', 'lost'].indexOf(st) + (conn ? step : 0) + (S.stopping ? 1 : 0) & 1 ? 's6-in1' : 's6-in0', toggle,
       stateTitle: S.stopping ? 'Отключаю…' : only ? (byp?.busy ? 'Запускаю обход' : bypHalf ? 'Обход частично' : bypOn ? 'Обход включён' : 'Обход выключен') : { off: 'Отключено', connecting: 'Подключение…', on: 'Защищено', warn: 'Есть проблема', fail: S.left ? 'Интернет закрыт' : 'Нет ответа', lost: 'Связь оборвалась' }[st],
-      stateSub: S.stopping ? 'Возвращаю настройки Windows' : only ? (byp?.busy || (bypHalf ? byp.error || 'Выберите другую стратегию в разделе «Обход»' : bypOn ? 'Прокси не используется, сайты видят ваш IP' : 'Нажмите, чтобы открыть Discord, YouTube и Telegram')) : { off: set0.host ? 'Нажмите, чтобы подключиться' : 'Сначала укажите прокси', connecting: ['Закрываю прямой выход в интернет', 'Поднимаю туннель до прокси', 'Проверяю, нет ли утечек'][step], on: S.ip ? `Сайты видят ${S.ip}, ${place.city}` : `Сайты видят IP прокси, ${place.city}`, warn: problem || 'Откройте раздел «Защита»', fail: S.left ? 'Защита осталась после сбоя. Нажмите, чтобы вернуть интернет' : `Интернет закрыт. ${S.lastError ? S.lastError.charAt(0).toUpperCase() + S.lastError.slice(1) : 'Нажмите, чтобы повторить'}`, lost: 'Интернет закрыт, восстанавливаю туннель' }[st],
-      powerLabel: S.sure && mini ? 'Нажмите ещё раз, чтобы отключить' : only ? (bypOn ? 'Выключить обход' : 'Включить обход') : off ? 'Подключить' : conn ? 'Отменить подключение' : bad && !S.left ? 'Повторить подключение' : bad ? 'Вернуть интернет' : 'Отключить',
+      stateSub: S.stopping ? 'Возвращаю настройки Windows' : only ? (byp?.busy || (bypHalf ? byp.error || 'Выберите другую стратегию в разделе «Обход»' : bypOn ? 'Прокси не используется, сайты видят ваш IP' : 'Нажмите, чтобы открыть Discord, YouTube и Telegram')) : { off: set0.host ? 'Нажмите, чтобы подключиться' : 'Сначала укажите прокси', connecting: ['Закрываю прямой выход в интернет', 'Поднимаю туннель до прокси', 'Проверяю, нет ли утечек'][step], on: S.ip ? `Сайты видят ${S.ip}, ${place.city}` : `Сайты видят IP прокси, ${place.city}`, warn: problem || 'Откройте раздел «Защита»', fail: S.left ? 'Защита осталась после сбоя. Нажмите, чтобы подключить прокси' : `${shut ? 'Интернет закрыт.' : 'Интернет открыт без прокси.'} ${S.lastError ? S.lastError.charAt(0).toUpperCase() + S.lastError.slice(1) : 'Нажмите, чтобы повторить'}`, lost: 'Интернет закрыт, восстанавливаю туннель' }[st],
+      powerLabel: S.sure && mini ? 'Нажмите ещё раз, чтобы отключить' : only ? (bypOn ? 'Выключить обход' : 'Включить обход') : off ? 'Подключить' : conn ? 'Отменить подключение' : bad && !S.left ? 'Повторить подключение' : bad ? 'Подключить' : 'Отключить',
       netLive: lowMode === 'speed' && !!sp, netIdle: lowMode === 'speed' && !sp, netIdleText: 'Скорость не измерялась', down: sp ? num(sp[0], 1) : '', up: sp ? num(sp[1], 1) : '', netTail: sp && sp[2] && !S.spRun ? `Мбит/с, пинг ${sp[2]} мс` : 'Мбит/с',
-      hasLow: !!lowMode, deskLow: lowMode === 'speed' && !sp && !S.spRun ? 'Измерить скорость' : lowMode === 'free' ? 'Отключить и вернуть интернет' : lowMode === 'again' ? 'Подключить заново' : S.spRun ? 'Остановить' : 'Повторить', lowBtn: lowMode === 'free' ? 'Отключить и вернуть интернет' : lowMode === 'again' ? 'Подключить заново' : S.spRun ? 'Остановить' : sp ? 'Повторить' : 'Измерить', lowAct: lowMode === 'free' ? stop : lowMode === 'again' ? () => api.connect().catch((e) => toast(cleanErr(e))) : measure,
+      hasLow: !!lowMode, deskLow: lowMode === 'speed' && !sp && !S.spRun ? 'Измерить скорость' : lowMode === 'free' ? 'Вернуть обычный интернет' : lowMode === 'again' ? 'Подключить заново' : S.spRun ? 'Остановить' : 'Повторить', lowBtn: lowMode === 'free' ? 'Вернуть обычный интернет' : lowMode === 'again' ? 'Подключить заново' : S.spRun ? 'Остановить' : sp ? 'Повторить' : 'Измерить', lowAct: lowMode === 'free' ? stop : lowMode === 'again' ? () => api.connect().catch((e) => toast(cleanErr(e))) : measure,
       // разделы
       isTabApps: tab === 'apps', isTabCheck: tab === 'check', isTabBypass: tab === 'bypass', isTabSettings: tab === 'settings', goApps: go('apps'), goCheck: go('check'), goBypass: go('bypass'), goSettings: go('settings'), goBack: () => set({ sub: '', form: {}, saved: true, pass: false }),
       isApps: tab === 'apps' && sub !== 'pick', isPick: tab === 'apps' && sub === 'pick', isCheck: tab === 'check', isBypass: tab === 'bypass', isSettings: tab === 'settings' && !sub, isProxy: tab === 'settings' && sub === 'proxy', isLog: tab === 'settings' && sub === 'log',
@@ -180,7 +181,7 @@
       nothing: !found.length, nothingText: S.installed ? 'Такой программы в списке нет. Укажите её файл .exe или папку кнопками ниже.' : 'Собираю список программ…', noPicked: !chosen.length || busyApps, addText: busyApps ? 'Добавляю' : chosen.length ? `Добавить: ${chosen.length}` : 'Выберите программы',
       addPicked: () => addPicked(() => api.appsAddEntries('guarded', chosen)), pickFolder: () => addPicked(() => api.appsAddFolder('guarded')), pickExe: () => addPicked(() => api.appsAddExe('guarded')),
       // защита
-      comb: hexes(flat), flat, score: only || !on ? 'Не проверено' : blank ? 'Проверяю' : `${rows.length - fails} из ${rows.length}`, sumTitle: only ? 'Прокси не используется' : wait ? 'Проверяю защиту' : !on ? (bad || lost ? 'Интернет закрыт' : 'Защита выключена') : fails ? (fails === 1 ? 'Одна проверка не пройдена' : `Не пройдено: ${fails}`) : 'Утечек нет',
+      comb: hexes(flat), flat, score: only || !on ? 'Не проверено' : blank ? 'Проверяю' : `${rows.length - fails} из ${rows.length}`, sumTitle: only ? 'Прокси не используется' : wait ? 'Проверяю защиту' : !on ? (lost || (bad && shut) ? 'Интернет закрыт' : 'Защита выключена') : fails ? (fails === 1 ? 'Одна проверка не пройдена' : `Не пройдено: ${fails}`) : 'Утечек нет',
       sumWhen: only ? 'Сайты видят ваш IP' : !on ? (conn ? 'Это займёт несколько секунд' : 'Проверка начнётся после подключения') : S.checking ? 'Проверяю ещё раз' : `Проверено ${when}`, sumBtn: only ? 'Включить режим с прокси' : on ? (S.checking ? 'Проверяю' : fails ? 'Проверить снова' : 'Проверить') : bad || lost ? 'Подключить заново' : 'Подключить', sumBusy: !only && (busy || conn || S.stopping),
       sumAct: only ? () => prefs({ mode: 'full' }) : on ? check : async () => { if (!desk) set({ tab: 'home', sub: '' }); if (lost || (bad && !S.left)) api.connect().catch((e) => toast(cleanErr(e))); else toggle(); },
       // обход
@@ -193,7 +194,7 @@
       opt, flip, modes: [['full', 'Прокси и обход', 'Весь интернет идёт через прокси, ваш IP скрыт'], ['bypass', 'Только обход', 'Без прокси. Открываются Discord, YouTube и Telegram']].map(([id, name, hint]) => ({ name, hint, on: (set0.mode || 'full') === id, dot: dot((set0.mode || 'full') === id), pick: () => { if (set0.mode !== id) prefs({ mode: id }); } })),
       proxyText: set0.host || 'Не настроен', openProxy: page('proxy'), openLog: page('log'), shortcut: async () => { try { await api.widgetShortcut(); toast('Ярлык «S Tunnel, виджет» на рабочем столе'); } catch (e) { toast(cleanErr(e)); } },
       dns: S.dns ?? set0.dnsServer ?? '1.1.1.1', setDns: (e) => set({ dns: e.target.value }), saveDns: () => { if (S.dns === null || S.dns === set0.dnsServer) return; if (/^\d{1,3}(\.\d{1,3}){3}$/.test(S.dns.trim())) prefs({ dnsServer: S.dns.trim() }, true); else { toast('Нужен IP-адрес, например 1.1.1.1'); set({ dns: null }); } },
-      version: u.version || '', updText: upd[0], updBtn: upd[1], updBusy: ['checking', 'downloading'].includes(u.state), update: () => (u.state === 'available' ? api.updateDownload() : u.state === 'ready' ? api.updateInstall() : api.updateCheck()),
+      version: u.version || '', updText: upd[0], updBtn: upd[1], updBusy: ['checking', 'downloading', 'installing'].includes(u.state), update: () => (u.state === 'available' ? api.updateDownload() : u.state === 'ready' ? api.updateInstall() : api.updateCheck()),
       protos: [['socks5', 'SOCKS5', 'Работают звонки и игры, если прокси пропускает UDP'], ['https', 'HTTPS', 'Канал до прокси зашифрован, звонки не работают'], ['http', 'HTTP', 'Без шифрования, звонки не работают']].map(([id, name, hint]) => ({ name, hint, on: f.proto === id, dot: dot(f.proto === id), pick: () => set({ form: { ...S.form, proto: id }, saved: false }) })),
       host: f.host, port: f.port, user: f.user, pass: S.form.pass || '', portBad, setHost: edit('host'), setPort: edit('port'), setUser: edit('user'), setPass: edit('pass'), passHint: set0.hasPassword ? 'сохранён' : '', passType: S.pass ? 'text' : 'password', passBtn: S.pass ? 'Скрыть' : 'Показать', showPass: () => set({ pass: !S.pass }),
       formText: S.done ? 'Сохранено' : S.saved ? '' : hostBad ? 'Укажите адрес прокси' : portBad ? 'Порт должен быть числом от 1 до 65535' : S.tunnel === 'on' ? 'Новый прокси заработает после повторного подключения' : '', formColor: S.done ? green : hostBad || portBad ? amber : soft, cantSave: S.saved || portBad || hostBad, save: saveProxy,
@@ -220,7 +221,7 @@
   function takeState(d) {
     const was = S.tunnel;
     if (was !== d.state) set({ sure: 0 });
-    set({ tunnel: d.state, lastError: d.lastError || '', leaks: d.leakResults || [], checkedAt: d.leakCheckedAt || 0, left: false });
+    set({ tunnel: d.state, lastError: d.lastError || '', leaks: d.leakResults || [], checkedAt: d.leakCheckedAt || 0, left: false, closed: d.closed !== false });
     if (d.state === 'on') askIp(); else set({ ip: '', sp: null });
     if (was !== d.state) loadApps();
   }

@@ -306,6 +306,7 @@ tunnel.on('state', (st) => {
   send('state', st); updateTray(st.state);
   if (st.state === 'on') { findProxyPlace(); askPrograms(); } else if (st.state === 'off') findOwnPlace();
 });
+tunnel.on('retry', () => doConnect().catch(() => {})); // настройки читаются заново: их могли исправить
 tunnel.on('phase', (n) => send('phase', n));
 
 // ---- Какие программы сейчас в туннеле (для линий на планете и списка «Приложения») ----

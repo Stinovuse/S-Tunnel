@@ -21,7 +21,7 @@ async function scenario(cancelAt) {
   t.on('log', () => {});
   t.spawnCore = async () => { await wait(40); core = true; };
   t.killCore = () => { core = false; };
-  t.resetOldConnections = () => slow();
+  t.resetOldConnections = () => slow(); t.reach = () => slow(true); t.proxyAnswers = () => slow(true);
   const states = [], phases = [];
   t.on('state', (s) => states.push(s.state)); t.on('phase', (n) => phases.push(n));
   const c = t.connect({ host: '203.0.113.5', port: 1080, protocol: 'socks5', fastStack: false });
@@ -36,7 +36,29 @@ async function scenario(cancelAt) {
   assert.ok(!core, `отмена через ${cancelAt} мс: ядро осталось работать`);
   if (cancelAt !== null) assert.ok(!states.includes('error'), 'отмена — не ошибка');
 }
+// Прокси недоступен: быстрый и понятный отказ, интернет закрыт, повтор сам; после отключения повторов нет
+async function dead({ reach, answers, left = false, stack = false, text, retry }) {
+  ks = left;
+  const t = new Tunnel({ corePath: __filename, workDir: fs.mkdtempSync(path.join(os.tmpdir(), 'st-')) });
+  let core = 0, retried = 0;
+  t.on('log', () => {}); t.on('retry', () => retried++);
+  t.spawnCore = async () => { core++; }; t.killCore = () => {}; t.resetOldConnections = () => slow();
+  t.reach = () => slow(reach); t.proxyAnswers = () => slow(answers); t.probe = () => slow(false);
+  const real = setTimeout; const delays = [];
+  global.setTimeout = (f, ms, ...a) => { if (ms >= 10000) { delays.push(ms); return real(f, 30, ...a); } return real(f, ms, ...a); };
+  await t.connect({ host: '203.0.113.5', port: 1080, protocol: 'socks5', fastStack: stack });
+  assert.strictEqual(t.state, 'error'); assert.match(t.lastError, text); assert.ok(ks, 'интернет должен остаться закрытым'); assert.strictEqual(t.snapshot().closed, true);
+  if (reach === false && !left) assert.strictEqual(core, 0, 'ядро запускать незачем');
+  await wait(80); assert.strictEqual(retried, retry ? 1 : 0); if (retry) assert.deepStrictEqual(delays, [10000]);
+  if (retry) { await t.connect({ host: '203.0.113.5', port: 1080, protocol: 'socks5', fastStack: stack }); await t.disconnect(); await wait(80); assert.strictEqual(retried, 1, 'после отключения повторов нет'); assert.strictEqual(t.state, 'off'); assert.ok(!ks); }
+  global.setTimeout = real;
+}
 (async () => {
+  await dead({ reach: false, answers: false, text: /не отвечает/, retry: true });
+  await dead({ reach: true, answers: false, text: /логин и пароль/, retry: false });
+  await dead({ reach: true, answers: false, stack: true, text: /логин и пароль/, retry: false });
+  await dead({ left: true, answers: false, stack: true, text: /не отвечает/, retry: true });
+  console.log('недоступный прокси: OK');
   for (const at of [null, 5, 30, 60, 90, 120, 150, 170]) await scenario(at);
   console.log('отмена подключения: OK');
   process.exit(0);

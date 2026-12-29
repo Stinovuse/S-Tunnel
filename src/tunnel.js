@@ -29,6 +29,16 @@ function probeTcp(ms = 6000) {
   });
 }
 
+/** Открывается ли порт прокси. Работает, только пока прямой выход не закрыт: потом к прокси пускают одно ядро. */
+function reachProxy(host, port, ms = 4000) {
+  return new Promise((resolve) => {
+    const s = net.connect({ host, port: Number(port) });
+    const done = (ok) => { clearTimeout(t); s.destroy(); resolve(ok); };
+    const t = setTimeout(() => done(false), ms);
+    s.once('connect', () => done(true)); s.once('error', () => done(false));
+  });
+}
+
 // Отпечатки реальных IP: сам адрес НЕ хранится — только SHA-256 с солью, по которым
 // можно проверить «это ваш IP?», но нельзя узнать сам адрес. Нужны, чтобы проверки
 // работали и после перезапуска S Tunnel при включённом kill switch (когда замерить нельзя).
@@ -66,6 +76,9 @@ class Tunnel extends EventEmitter {
     this.state = 'off'; // off | connecting | on | broken | error
     this.stopping = false;
     this.restarts = 0;
+    this.deadTries = 0;   // сколько раз подряд не ответил прокси
+    this.closed = false;  // после ошибки: закрыт ли прямой выход в интернет
+    this.reach = reachProxy; this.probe = probeTcp; // подменяются в тестах
     this.real = {};
     this.settings = null;
     this.gen = 0; // поколение подключения: старые автоперезапуски не мешают новым
@@ -94,6 +107,7 @@ class Tunnel extends EventEmitter {
       lastError: this.lastError,
       leakResults: this.leakResults,
       leakCheckedAt: this.leakCheckedAt || 0,
+      closed: this.closed,
     };
   }
 
@@ -113,6 +127,22 @@ class Tunnel extends EventEmitter {
       if (p) out.set(p.toLowerCase(), { path: p, direct: (c.chains || []).includes('direct') });
     }
     return [...out.values()];
+  }
+
+  /**
+   * Пропускает ли прокси в интернет: ядро само открывает через него страницу, без участия Windows и адаптера.
+   * true/false, null — узнать не удалось.
+   */
+  async proxyAnswers(ms = 5000) {
+    if (!this.api) return null;
+    // только https: адреса http:// ядро молча заменяет своим
+    const ask = async (url) => {
+      const r = await fetch(`http://127.0.0.1:${this.api.port}/proxies/proxy/delay?timeout=${ms}&url=${encodeURIComponent(url)}`, { headers: { Authorization: `Bearer ${this.api.secret}` }, signal: AbortSignal.timeout(ms + 1500) });
+      if (r.ok) return true;
+      throw new Error(`HTTP ${r.status}`);
+    };
+    try { return await Promise.any(['https://1.1.1.1/cdn-cgi/trace', 'https://www.gstatic.com/generate_204'].map(ask)); }
+    catch (e) { return (e.errors || []).every((x) => /^HTTP 50[34]$/.test(x.message)) ? false : null; }
   }
 
   async resolveProxy(s) {
@@ -165,9 +195,11 @@ class Tunnel extends EventEmitter {
       alive();
       this.emit('resolved', proxyIp);
 
+      let reached = null; // порт прокси: true, false или null, если проверить нельзя
       // Запоминаем реальный IP до подключения (только чтобы сравнить в проверках; не показывается и никуда не отправляется)
       if (!ksActive) {
-        const [r4] = await step('замер вашего IP', Promise.allSettled([leak.ownIPv4(5000), this.whileOpen ? this.whileOpen() : null]));
+        const [r4, , r] = await step('замер вашего IP', Promise.allSettled([leak.ownIPv4(5000), this.whileOpen ? this.whileOpen() : null, this.reach(proxyIp, settings.port)]));
+        reached = r.value === true;
         this.real = {
           realIPv4: r4.status === 'fulfilled' ? r4.value : undefined,
           realIPv6: leak.ownIPv6()[0],
@@ -194,6 +226,8 @@ class Tunnel extends EventEmitter {
       if (ksLine.startsWith('ok: ')) this.log(`Kill switch: ${ksLine.slice(4)}`);
 
       alive();
+      // Прямой выход уже закрыт, поэтому здесь можно остановиться: ваш IP не откроется
+      if (reached === false) throw Object.assign(new Error('прокси не отвечает'), { dead: true });
       this.setPhase(1);
 
       const api = await freePort().then((port) => ({ port, secret: crypto.randomBytes(24).toString('hex') })).catch(() => null);
@@ -214,13 +248,20 @@ class Tunnel extends EventEmitter {
       this.proxyIp = proxyIp;
       // Сброс старых соединений и часовой пояс прокси — одновременно, ДО статуса «включено»:
       // приложения «Только через S Tunnel» получат сеть, только когда монитор проверит ВСЕ пункты
-      const [, , stackOk] = await Promise.all([
+      const answers = this.proxyAnswers();
+      const [, , opened] = await Promise.all([
         step('сброс старых соединений', this.resetOldConnections()),
         this.afterConnect ? step('часовой пояс', this.afterConnect().catch((e) => this.log(`После подключения: ${e.message}`))) : null,
-        stack === 'mixed' ? step('проверка стека', probeTcp()) : true,
+        step('проверка стека', this.probe()),
       ]);
       alive();
-      if (!stackOk) {
+      // Через туннель не открылось ничего: виноват прокси или быстрый стек? Прокси ядро проверяет само
+      if (!opened && (await answers) === false) {
+        alive();
+        throw reached ? new Error('прокси есть, но в интернет не пускает. Проверьте логин и пароль') : Object.assign(new Error('прокси не отвечает'), { dead: true });
+      }
+      alive();
+      if (!opened && stack === 'mixed') {
         // Стек mixed не пропустил соединение — пробуем совместимый gVisor
         this.log('Быстрый сетевой стек (mixed) не пропускает соединения — переключаюсь на совместимый (gVisor)…');
         stack = 'gvisor';
@@ -233,7 +274,7 @@ class Tunnel extends EventEmitter {
         alive();
         this.cfgJson = makeCfg(stack);
         await step('ядро (gVisor)', this.startCore());
-        if (await probeTcp()) {
+        if (await this.probe()) {
           this.log('С gVisor соединения проходят — быстрый стек на этом компьютере выключен (можно включить снова в Настройках).');
           this.emit('stack-fallback');
         } else {
@@ -243,6 +284,7 @@ class Tunnel extends EventEmitter {
       alive();
       this.stack = stack;
       this.connectedAt = Date.now();
+      this.deadTries = 0;
       this.log(`Туннель поднят за ${((Date.now() - t0) / 1000).toFixed(1)} с (${times.join(' с, ')} с), проверяю защиту…`);
       this.setState('on');
     } catch (e) {
@@ -250,7 +292,14 @@ class Tunnel extends EventEmitter {
       this.log(`Ошибка: ${e.message}`);
       this.killCore();
       // kill switch оставляем включённым: лучше без интернета, чем с утечкой
-      this.setState('error', { lastError: e.message });
+      const closed = await firewall.isActive().catch(() => false);
+      if (this.gen !== gen) return;
+      this.setState('error', { lastError: e.dead ? `${e.message}, пробую снова` : e.message, closed });
+      // Прокси может вернуться, а сеть — появиться: повторяем сами, пока подключение не отменили
+      if (e.dead) {
+        this.deadTries += 1;
+        setTimeout(() => { if (this.gen === gen && this.state === 'error') this.emit('retry'); }, Math.min(60, 10 * this.deadTries) * 1000).unref();
+      }
     }
   }
 
@@ -394,6 +443,7 @@ class Tunnel extends EventEmitter {
   async _disconnect() {
     session.end(); // сначала обрываем запросы этого подключения, потом снимаем kill switch
     this.cfgJson = '';
+    this.deadTries = 0;
     this.stopping = true;
     this.gen += 1;
     this.killCore();

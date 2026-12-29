@@ -28,6 +28,9 @@ for (const bad of ['private-site', 'very.secret', 'тайна', 'xn--', '2001', 
 for (const ok of ['i/o timeout', 'IP прокси', '5.0s', 'перезапустите эти программы', 'x.json', 'Обход TCP']) assert.ok(all.includes(ok), `пропало «${ok}»`);
 assert.strictEqual(c.line('[10:44:25] ядро 1.13.19, ipapi.co:443, api.ipify.org, 1.1.1.1:80, 127.0.0.1, general.bat, 198.18.0.5'), '[10:44:25] ядро 1.13.19, ipapi.co:443, api.ipify.org, 1.1.1.1:80, 127.0.0.1, general.bat, 198.18.0.5');
 assert.strictEqual(c.line('192.0.2.5 192.0.2.6 192.0.2.5').replace(/\d+(?= |$)/g, (n) => n).split(' ')[0], c.line('192.0.2.5')); assert.notStrictEqual(c.line('192.0.2.5'), c.line('192.0.2.6'));
+// поток ошибок ядра не вытесняет главное
+{ const l = new SavedLog(path.join(os.tmpdir(), 'st-none', 'x'), 300); l.add('[10:00:00] Блокировка возвращена'); for (let i = 0; i < 2000; i++) l.add(`[10:00:01] ERROR ${i}`); clearTimeout(l.timer);
+  assert.strictEqual(l.lines.length, 101); assert.match(l.lines[0], /возвращена/); assert.match(l.lines[100], /1999/); for (let i = 0; i < 500; i++) l.add(`своя ${i}`); clearTimeout(l.timer); assert.strictEqual(l.lines.length, 300); assert.match(l.lines[299], /499/); }
 // отчёт целиком
 const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'st-')), 'log.txt'); const a = new SavedLog(f); for (const l of lines) a.add(c.line(l)); a.flush();
 const b = new SavedLog(f); b.start(); assert.strictEqual(b.last.length, lines.length);

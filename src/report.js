@@ -60,12 +60,20 @@ class Cleaner {
   }
 }
 
+const CORE_LINE = /^(\[[\d:]+\] )?(ERROR|WARN) /;
 /** Журнал на диске: только уже очищенные строки. Нужен, чтобы после падения было видно, что произошло. */
 class SavedLog {
-  constructor(file, limit = 300) { this.file = file; this.limit = limit; this.lines = []; this.last = []; this.timer = null; }
+  constructor(file, limit = 300) { this.file = file; this.limit = limit; this.lines = []; this.last = []; this.timer = null; this.core = 0; }
   start() { try { this.last = fs.readFileSync(this.file, 'utf8').split('\n').filter(Boolean).slice(-this.limit); } catch { this.last = []; } }
   add(line) {
-    this.lines.push(line); if (this.lines.length > 500) this.lines.shift();
+    this.lines.push(line);
+    // Записи ядра о неудачных соединениях идут потоком и вытесняли бы главное: их храним отдельно и меньше
+    const core = CORE_LINE.test(line), own = this.lines.length - this.core;
+    if (core) this.core++;
+    if (core ? this.core > this.limit / 3 : own > this.limit * (2 / 3)) {
+      this.lines.splice(this.lines.findIndex((l) => CORE_LINE.test(l) === core), 1);
+      if (core) this.core--;
+    }
     if (!this.timer) { this.timer = setTimeout(() => this.flush(), 3000); this.timer.unref?.(); }
   }
   flush() {

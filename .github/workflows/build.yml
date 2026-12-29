@@ -101,6 +101,12 @@ jobs:
           if ($p.Count -lt 2) { throw 'приложение не работает' }
           $p | Stop-Process -Force
 
+      # Удаление с включённой блокировкой: интернет должен вернуться, а следы — исчезнуть
+      - name: Uninstall restores the internet
+        shell: pwsh
+        timeout-minutes: 6
+        run: ./test/uninstall.ps1
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

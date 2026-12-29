@@ -67,7 +67,7 @@ class Updater {
     if (!silent && !this.canUseNetwork()) return;
     if (['checking', 'downloading', 'ready'].includes(this.status.state)) return;
     this.silentRun = silent;
-    // У electron-updater нет предела ожидания: если соединение замерло, проверка висела бы до перезапуска,
+    // У electron-updater нет предела ожидания: если соединение замерло, проверка висела бы несколько минут,
     // а новые вызовы возвращали бы тот же зависший запрос
     let timer;
     const late = new Promise((_, no) => { timer = setTimeout(() => { autoUpdater.checkForUpdatesPromise = null; no(new Error('ETIMEDOUT')); }, CHECK_MAX_MS); });

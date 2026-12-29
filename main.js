@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, Tray, Menu, ipcMain, safeStorage, nativeImage, dialog, shell, Notification, screen } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, safeStorage, nativeImage, dialog, shell, Notification, screen, powerMonitor } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { Tunnel, FAKEIP_DB } = require('./src/tunnel');
@@ -11,6 +11,8 @@ const protect = require('./src/protect');
 const { Updater } = require('./src/updater');
 const { HealthMonitor } = require('./src/health');
 const { AppGuard } = require('./src/appguard');
+const { WakeGuard } = require('./src/wake');
+const leak = require('./src/leakcheck');
 const { Bypass, TG_EXE } = require('./src/bypass');
 const { validateAppPath, validateAppDir, validatePfn, lc } = require('./src/appscan');
 
@@ -161,7 +163,7 @@ function saveTzCache(info) {
 // ---- Точки на планете: «Вы» и прокси ----
 let ownPlace = null; // {lat, lon} — только в памяти
 let proxyPlace = null; // {proxy, lat, lon, place}
-const bootZone = Intl.DateTimeFormat().resolvedOptions().timeZone; // запасной вариант, пока место по IP не известно
+const bootZone = tz.savedZone(path.join(path.dirname(FAKEIP_DB), 'timezone.json')) || Intl.DateTimeFormat().resolvedOptions().timeZone; // запасной вариант, пока место по IP не известно
 function places() {
   const s = loadSettings(), c = s.tzCache;
   const p = proxyPlace && proxyPlace.proxy === proxyKey(s) ? proxyPlace : (c && c.proxy === proxyKey(s) && c.lat !== undefined ? c : null);
@@ -261,11 +263,17 @@ async function locationCheck(s0) {
   return [{ key: 'location', name: 'Местоположение', ok: true, warn: !hidden,
     detail: hidden ? 'выключено: программы и сайты не видят Wi-Fi сети вокруг и GPS' : 'не удалось выключить — программы могут определить ваш город по Wi-Fi' }];
 }
+let vmTold = ''; // о машинах без сети говорим один раз, а не каждые 30 секунд
 async function vmCheck() {
-  const list = await privacy.bridgedVms().catch(() => []);
-  if (!list.length) return [];
-  return [{ key: 'vm', name: 'Виртуальные машины', ok: true, warn: true,
-    detail: `в режиме «Сетевой мост» выходят мимо туннеля с вашим IP: ${list.join(', ')}. Переключите их сеть на NAT` }];
+  const [list, nat] = await Promise.all([privacy.bridgedVms().catch(() => []), loadSettings().allowLan ? [] : privacy.nattedVms().catch(() => [])]);
+  const cut = nat.length ? `без сети, пока включён туннель: ${nat.join(', ')}` : '';
+  if (cut && cut !== vmTold) send('toast', `Hyper-V: ${nat.join(', ')} — без сети, пока включён туннель`);
+  if (cut !== vmTold) { vmTold = cut; if (cut) tunnel.log(`Виртуальные машины Hyper-V ${cut}. Это не утечка: kill switch закрывает им выход`); }
+  if (list.length) {
+    return [{ key: 'vm', name: 'Виртуальные машины', ok: true, warn: true,
+      detail: `в режиме «Сетевой мост» выходят мимо туннеля с вашим IP: ${list.join(', ')}. Чтобы скрыть IP, отключите мост${cut ? `. Hyper-V ${cut}` : ''}` }];
+  }
+  return cut ? [{ key: 'vm', name: 'Виртуальные машины', ok: true, detail: `Hyper-V ${cut}. Утечки нет` }] : [];
 }
 async function killSwitchCheck() {
   const r = await firewall.killSwitchStatus().catch((e) => ({ ok: false, detail: `не удалось проверить (${e.message})` }));
@@ -369,6 +377,14 @@ const health = new HealthMonitor({
     }
   },
 });
+// ---- Сон: после пробуждения проверяем туннель сразу, а не ждём плановой проверки ----
+const wake = new WakeGuard({
+  tunnel,
+  hasNetwork: () => leak.physicalAddresses().some((a) => a.family === 'IPv4'),
+  probe: () => leak.publicIPv4(5000),
+  reconnect: () => { const s = loadSettings(); tzInfo = null; return tunnel.connect({ ...s, password: decryptPassword(s) }, { force: true }); },
+  verify: () => health.check(),
+});
 let healthAlerted = false;
 health.on('change', ({ ok, problems, notify }) => {
   send('health', health.snapshot());
@@ -462,6 +478,12 @@ async function setBypassEnabled(on) {
   await bypass.apply();
 }
 
+// Windows не даёт программе, запущенной через запрос прав, встать впереди других окон — поднимаем окно сами
+function bringToFront() {
+  win.setAlwaysOnTop(true);
+  win.show(); win.focus(); win.moveTop();
+  setTimeout(() => { if (win && !win.isDestroyed()) win.setAlwaysOnTop(isMini(win.getBounds()) && !win.isMaximized() && !!loadSettings().widgetTop); }, 300);
+}
 function showWindow() {
   if (!win) createWindow();
   if (win.isMinimized()) win.restore();
@@ -809,7 +831,7 @@ app.whenReady().then(async () => {
   updateTray('off');
   createWindow();
   // запуск вместе с Windows — в трее, если не выбрано «Открываться виджетом»
-  if (!process.argv.includes('--hidden') || loadSettings().startMini) win.once('ready-to-show', () => win.show());
+  if (!process.argv.includes('--hidden') || loadSettings().startMini) win.once('ready-to-show', () => (process.argv.includes('--hidden') ? win.show() : bringToFront()));
   const back = () => { if (!win.isMaximized() && !win.isMinimized()) win.setBounds(onScreen(win.getBounds())); };
   screen.on('display-metrics-changed', back); screen.on('display-removed', back);
   if (process.platform === 'win32') app.setUserTasks([{ program: process.execPath, arguments: '--widget', iconPath: process.execPath, iconIndex: 0, title: 'Открыть виджет', description: 'S Tunnel маленьким окном' }]);
@@ -822,6 +844,8 @@ app.whenReady().then(async () => {
   await protect.lockState(path.dirname(FAKEIP_DB)).catch((e) => tunnel.log(`Папка состояния: ${e.message}`));
   guard.start().catch((e) => tunnel.log(`Фоновая защита приложений: ${e.message}`));
   health.start();
+  powerMonitor.on('suspend', () => wake.sleep());
+  powerMonitor.on('resume', () => wake.wake().catch((e) => tunnel.log(`После сна: ${e.message}`)));
   bypass.start();
   const afterUpdate = updater.consumeReconnectFlag();
   if (!afterUpdate) removeFakeIpTable(); // остатки после сбоя/выключения компьютера

@@ -151,6 +151,25 @@ if (Test-Path $state) {
 'ok'`, 60000);
 }
 
+// Российские пояса, которых нет в таблице выше: нужны, чтобы по имени Windows узнать место
+const RU_ZONES = {
+  'Kaliningrad Standard Time': 'Europe/Kaliningrad', 'Russia Time Zone 3': 'Europe/Samara', 'Saratov Standard Time': 'Europe/Saratov',
+  'Volgograd Standard Time': 'Europe/Volgograd', 'Astrakhan Standard Time': 'Europe/Astrakhan', 'Ekaterinburg Standard Time': 'Asia/Yekaterinburg',
+  'Omsk Standard Time': 'Asia/Omsk', 'N. Central Asia Standard Time': 'Asia/Novosibirsk', 'Altai Standard Time': 'Asia/Barnaul',
+  'Tomsk Standard Time': 'Asia/Tomsk', 'North Asia Standard Time': 'Asia/Krasnoyarsk', 'North Asia East Standard Time': 'Asia/Irkutsk',
+  'Transbaikal Standard Time': 'Asia/Chita', 'Yakutsk Standard Time': 'Asia/Yakutsk', 'Vladivostok Standard Time': 'Asia/Vladivostok',
+  'Magadan Standard Time': 'Asia/Magadan', 'Sakhalin Standard Time': 'Asia/Sakhalin', 'Russia Time Zone 11': 'Asia/Kamchatka',
+};
+/**
+ * Ваш пояс, если в Windows сейчас стоит пояс прокси (после сбоя или обновления). '' — пояс не менялся или неизвестен.
+ * Без этого точка «Вы» после сбоя временно вставала у прокси.
+ */
+function savedZone(file) {
+  let win = '';
+  try { win = JSON.parse(require('fs').readFileSync(file, 'utf8').replace(/^\uFEFF/, '')).original || ''; } catch { return ''; }
+  return RU_ZONES[win] || (Object.entries(FALLBACK).find(([, w]) => w === win) || [])[0] || '';
+}
+
 async function currentWindowsZone() {
   return runPs('(Get-TimeZone).Id', 20000);
 }
@@ -195,4 +214,4 @@ $win`, 60000);
   return r;
 }
 
-module.exports = { detectProxyTimezone, ianaToWindows, apply, applyIana, restore, currentWindowsZone, FALLBACK, detectOwnPlace, pickPlace };
+module.exports = { detectProxyTimezone, ianaToWindows, apply, applyIana, restore, currentWindowsZone, FALLBACK, detectOwnPlace, pickPlace, savedZone };

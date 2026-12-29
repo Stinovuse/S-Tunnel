@@ -116,4 +116,21 @@ $found -join [char]10`, 30000);
   return String(out || '').split('\n').map((x) => x.trim()).filter(Boolean);
 }
 
-module.exports = { hideLocation, restoreLocation, locationHidden, bridgedVms };
+/** Запущенные машины Hyper-V во внутренней сети компьютера: при включённом туннеле kill switch закрывает им выход. */
+async function nattedVms() {
+  const out = await runPsFree(`
+$found = @()
+if ((Get-Service vmms -ErrorAction SilentlyContinue).Status -eq 'Running' -and (Get-Command Get-VM -ErrorAction SilentlyContinue)) {
+  try {
+    $int = @(Get-VMSwitch -ErrorAction Stop | Where-Object { $_.SwitchType -eq 'Internal' } | ForEach-Object Name)
+    foreach ($vm in Get-VM -ErrorAction Stop | Where-Object State -eq 'Running') {
+      $names = @(Get-VMNetworkAdapter -VM $vm | ForEach-Object SwitchName)
+      if (@($names | Where-Object { $int -contains $_ }).Count) { $found += $vm.Name }
+    }
+  } catch {}
+}
+$found -join [char]10`, 30000);
+  return String(out || '').split('\n').map((x) => x.trim()).filter(Boolean);
+}
+
+module.exports = { hideLocation, restoreLocation, locationHidden, bridgedVms, nattedVms };

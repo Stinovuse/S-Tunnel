@@ -160,7 +160,7 @@ if ($Mode -ne 'off') {
       Watch-Leak 'F. Компьютер получил новый адрес' {
         $new = ($ip4 -replace '\.\d+$', '.') + (Get-Random -Minimum 200 -Maximum 250)
         New-NetIPAddress -InterfaceIndex $nic.ifIndex -IPAddress $new -PrefixLength 24 -SkipAsSource $false -ErrorAction SilentlyContinue | Out-Null
-        & ipconfig.exe /release | Out-Null; Start-Sleep 3; & ipconfig.exe /renew | Out-Null
+        Set-NetIPInterface -InterfaceIndex $nic.ifIndex -Dhcp Enabled -ErrorAction SilentlyContinue; & ipconfig.exe /release | Out-Null; Start-Sleep 3; & ipconfig.exe /renew | Out-Null
         foreach ($i in 1..4) { & curl.exe -s -o NUL -m 2 --interface $new http://1.1.1.1 2>$null }
         $b = Back 60 { param($ip) $ip -eq $script:proxy }
         $script:own = @($script:own) + $new

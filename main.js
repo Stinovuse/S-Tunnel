@@ -1,7 +1,9 @@
 'use strict';
-const { app, BrowserWindow, Tray, Menu, ipcMain, safeStorage, nativeImage, dialog, shell, Notification, screen, powerMonitor } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, safeStorage, nativeImage, dialog, shell, Notification, screen, powerMonitor, clipboard } = require('electron');
 const path = require('path');
+const os = require('os');
 const fs = require('fs');
+const report = require('./src/report');
 const { Tunnel, FAKEIP_DB } = require('./src/tunnel');
 const { PROTOCOLS } = require('./src/core-config');
 const firewall = require('./src/firewall');
@@ -67,6 +69,7 @@ function validateEntry(e) {
 function saveSettings(s) {
   fs.mkdirSync(userDir, { recursive: true });
   fs.writeFileSync(settingsPath, JSON.stringify(s, null, 2));
+  secretsCache = null;
 }
 function decryptPassword(s) {
   if (!s.passwordEnc) return '';
@@ -81,6 +84,21 @@ let win = null;
 let tray = null;
 let quitting = false;
 const logBuf = [];
+// ---- Отчёт о проблеме: журнал без адресов, логина и пароля (src/report.js). Сам никуда не отправляется ----
+let secretsCache = null;
+function secrets() {
+  if (!secretsCache) {
+    const s = loadSettings();
+    const names = [...s.guardedApps, ...s.excludedApps].flatMap((a) => [a.name, path.win32.basename(a.path)]);
+    const env = process.env;
+    secretsCache = { host: s.host, port: s.port, username: s.username, password: decryptPassword(s), user: env.USERNAME, computer: env.COMPUTERNAME,
+      programs: [...new Set(names.filter((n) => n && n.length > 1))].sort((a, b) => b.length - a.length) };
+  }
+  return { ...secretsCache, proxyIp: tunnel.proxyIp || '', adapters: Object.keys(os.networkInterfaces()) };
+}
+const cleaner = new report.Cleaner(secrets);
+const savedLog = new report.SavedLog(path.join(userDir, 'last-log.txt'));
+let reportText = '';
 const tunnel = new Tunnel({ corePath, workDir: path.join(userDir, 'core') });
 // Быстрый стек не заработал на этом компьютере — запоминаем, чтобы не терять время при каждом подключении
 tunnel.on('stack-fallback', () => {
@@ -300,6 +318,7 @@ async function tzCheck() {
 tunnel.on('log', (line) => {
   const l = `[${new Date().toLocaleTimeString('ru-RU')}] ${line}`;
   logBuf.push(l); if (logBuf.length > 500) logBuf.shift();
+  try { savedLog.add(cleaner.line(l)); } catch { savedLog.add('[строка скрыта: не удалось убрать личные данные]'); }
   send('log', l);
 });
 tunnel.on('state', (st) => {
@@ -821,6 +840,22 @@ ipcMain.handle('bypass-tests', () => bypass.openTests());
 ipcMain.handle('bypass-defender', () => bypass.addDefenderExclusion());
 ipcMain.handle('bypass-legacy', () => bypass.legacyManager());
 ipcMain.handle('bypass-legacy-remove', () => bypass.removeLegacyAutostart());
+ipcMain.handle('report-make', async () => {
+  const [admin, closed] = await Promise.all([firewall.isAdmin(), firewall.isActive()].map((p) => p.catch(() => null)));
+  const st = tunnel.snapshot();
+  reportText = report.build({ version: app.getVersion(), windows: `${os.version()}, ${os.release()}, ${process.arch}`, admin, closed,
+    adapters: Object.keys(os.networkInterfaces()).length, state: st.state, lastError: st.lastError, results: st.leakResults,
+    problems: st.state === 'off' ? [] : health.snapshot().problems, settings: loadSettings(), log: savedLog.lines.slice(-300), previous: savedLog.last }, cleaner);
+  return reportText;
+});
+ipcMain.handle('report-copy', () => clipboard.writeText(reportText));
+ipcMain.handle('report-save', async () => {
+  const r = await dialog.showSaveDialog(win, { title: 'Сохранить отчёт', defaultPath: path.join(app.getPath('desktop'), 'S Tunnel, отчёт.txt'), filters: [{ name: 'Текст', extensions: ['txt'] }] });
+  if (r.canceled || !r.filePath) return false;
+  fs.writeFileSync(r.filePath, `\uFEFF${reportText}`);
+  shell.showItemInFolder(r.filePath);
+  return true;
+});
 ipcMain.handle('open-emergency', () => shell.showItemInFolder(emergencyScript));
 
 app.on('second-instance', (_e, argv) => { if (argv.includes('--widget')) setMini(true); else if (win && isMini(win.getBounds())) setMini(false); else showWindow(); });
@@ -840,6 +875,7 @@ app.whenReady().then(async () => {
   if (!(await firewall.isAdmin())) {
     dialog.showErrorBox('S Tunnel', 'Нужны права администратора (TUN-адаптер и брандмауэр). Запустите приложение от имени администратора.');
   }
+  savedLog.start();
   const s = loadSettings();
   // папка, из которой фоновая защита работает от имени системы: закрываем её до первого обращения
   await protect.lockState(path.dirname(FAKEIP_DB)).catch((e) => tunnel.log(`Папка состояния: ${e.message}`));
@@ -862,6 +898,8 @@ app.whenReady().then(async () => {
 });
 
 // При выходе ВСЕГДА пытаемся вернуть систему в исходное состояние
+process.on('uncaughtExceptionMonitor', (e) => { try { tunnel.log(`Сбой программы: ${e.stack || e.message}`); savedLog.flush(); } catch {} });
+app.on('will-quit', () => savedLog.flush());
 app.on('before-quit', async (e) => {
   quitting = true;
   // утилиты обхода живут, пока открыт S Tunnel (при обновлении — не трогаем, новая версия их подхватит)

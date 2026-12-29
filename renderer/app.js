@@ -173,7 +173,7 @@
       hasLow: !!lowMode, deskLow: lowMode === 'speed' && !sp && !S.spRun ? 'Измерить скорость' : lowMode === 'free' ? 'Вернуть обычный интернет' : lowMode === 'again' ? 'Подключить заново' : S.spRun ? 'Остановить' : 'Повторить', lowBtn: lowMode === 'free' ? 'Вернуть обычный интернет' : lowMode === 'again' ? 'Подключить заново' : S.spRun ? 'Остановить' : sp ? 'Повторить' : 'Измерить', lowAct: lowMode === 'free' ? stop : lowMode === 'again' ? () => api.connect().catch((e) => toast(cleanErr(e))) : measure,
       // разделы
       isTabApps: tab === 'apps', isTabCheck: tab === 'check', isTabBypass: tab === 'bypass', isTabSettings: tab === 'settings', goApps: go('apps'), goCheck: go('check'), goBypass: go('bypass'), goSettings: go('settings'), goBack: () => set({ sub: '', form: {}, saved: true, pass: false }),
-      isApps: tab === 'apps' && sub !== 'pick', isPick: tab === 'apps' && sub === 'pick', isCheck: tab === 'check', isBypass: tab === 'bypass', isSettings: tab === 'settings' && !sub, isProxy: tab === 'settings' && sub === 'proxy', isLog: tab === 'settings' && sub === 'log',
+      isApps: tab === 'apps' && sub !== 'pick', isPick: tab === 'apps' && sub === 'pick', isCheck: tab === 'check', isBypass: tab === 'bypass', isSettings: tab === 'settings' && !sub, isProxy: tab === 'settings' && sub === 'proxy', isLog: tab === 'settings' && sub === 'log', isReport: tab === 'settings' && sub === 'report',
       dotCheck: only ? 'transparent' : wait ? '#aebeff' : on ? (fails || !S.health?.ok ? amber : '#56d364') : bad || lost ? amber : 'transparent', dotBypass: !bypOn ? 'transparent' : byp.busy ? '#aebeff' : bypHalf ? amber : byp.paused && !bc.tg ? '#8f9dc0' : '#56d364',
       // приложения
       apps: appRows, noApps: !appRows.length, guardWarn, appsHint: only ? 'В режиме «Только обход» прокси выключен. Программы с правилом «Только с прокси» остаются без интернета.' : 'Всё идёт через прокси. Отдельной программе можно задать своё правило.', openPick,
@@ -199,6 +199,10 @@
       host: f.host, port: f.port, user: f.user, pass: S.form.pass || '', portBad, setHost: edit('host'), setPort: edit('port'), setUser: edit('user'), setPass: edit('pass'), passHint: set0.hasPassword ? 'сохранён' : '', passType: S.pass ? 'text' : 'password', passBtn: S.pass ? 'Скрыть' : 'Показать', showPass: () => set({ pass: !S.pass }),
       formText: S.done ? 'Сохранено' : S.saved ? '' : hostBad ? 'Укажите адрес прокси' : portBad ? 'Порт должен быть числом от 1 до 65535' : S.tunnel === 'on' ? 'Новый прокси заработает после повторного подключения' : '', formColor: S.done ? green : hostBad || portBad ? amber : soft, cantSave: S.saved || portBad || hostBad, save: saveProxy,
       logText: sub === 'log' ? S.log.join('\n') || 'Пока пусто' : '', emergency: () => api.openEmergency(),
+      reportText: S.report || 'Собираю…', noReport: !S.report, backLog: page('log'),
+      openReport: async () => { set({ sub: 'report', report: '' }); try { set({ report: await api.reportMake() }); } catch (e) { set({ report: '' }); toast(cleanErr(e)); } },
+      reportCopy: async () => { await api.reportCopy(); toast('Отчёт скопирован'); },
+      reportSave: async () => { try { if (await api.reportSave()) toast('Отчёт сохранён'); } catch (e) { toast(cleanErr(e)); } },
     };
     document.body.classList.toggle('is-desk', desk);
     const logEl = $('log'), stick = !logEl || logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 40;

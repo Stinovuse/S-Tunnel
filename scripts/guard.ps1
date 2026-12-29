@@ -164,6 +164,81 @@ function Stop-Guarded($t) {
   }
 }
 
+# ---- Второй замок: фильтры в сетевом ядре Windows (WFP), независимые от брандмауэра ----
+# Брандмауэр могут выключить или сбросить — тогда правила выше перестают действовать, а программа
+# успевает выйти напрямую раньше, чем мы её закроем. Эти фильтры держат её и в этом случае.
+# Сеанс «динамический»: сторож остановлен (удаление S Tunnel) — Windows убирает фильтры сама.
+$WfpCode = @'
+using System; using System.Net; using System.Runtime.InteropServices; using System.Collections.Generic;
+public static class StGuardLock {
+  [DllImport("fwpuclnt.dll", CharSet = CharSet.Unicode)] static extern uint FwpmEngineOpen0(string srv, uint auth, IntPtr id, IntPtr session, out IntPtr engine);
+  [DllImport("fwpuclnt.dll")] static extern uint FwpmEngineClose0(IntPtr e);
+  [DllImport("fwpuclnt.dll")] static extern uint FwpmSubLayerAdd0(IntPtr e, IntPtr sub, IntPtr sd);
+  [DllImport("fwpuclnt.dll")] static extern uint FwpmFilterAdd0(IntPtr e, IntPtr filter, IntPtr sd, out ulong id);
+  [DllImport("fwpuclnt.dll")] static extern uint FwpmTransactionBegin0(IntPtr e, uint flags);
+  [DllImport("fwpuclnt.dll")] static extern uint FwpmTransactionCommit0(IntPtr e);
+  [DllImport("fwpuclnt.dll", CharSet = CharSet.Unicode)] static extern uint FwpmGetAppIdFromFileName0(string file, out IntPtr blob);
+  static readonly Guid V4 = new Guid("c38d57d1-05a7-4c33-904f-7fbceee60e82"), V6 = new Guid("4a72393b-319f-44bc-84c3-ba54dcb3b6b4");
+  static readonly Guid APP = new Guid("d78e1e87-8644-4ea5-9437-d809ecefc971"), LOCAL = new Guid("d9ee00de-c1ef-4617-bfe3-ffd8f5a08957"), FLAGS = new Guid("632ce23b-5167-435c-86d7-e903684aa80c");
+  static IntPtr current; static readonly List<IntPtr> mem = new List<IntPtr>();
+  static IntPtr Z(int n) { IntPtr p = Marshal.AllocHGlobal(n); for (int i = 0; i < n; i++) Marshal.WriteByte(p, i, 0); mem.Add(p); return p; }
+  static IntPtr S(string s) { IntPtr p = Marshal.StringToHGlobalUni(s); mem.Add(p); return p; }
+  static void G(IntPtr p, int o, Guid g) { Marshal.Copy(g.ToByteArray(), 0, new IntPtr(p.ToInt64() + o), 16); }
+  static void Ok(uint r, string what) { if (r != 0) throw new Exception(what + ": 0x" + r.ToString("X8")); }
+  class C { public Guid Key; public int Match, Type; public long Val; }
+  static void Add(IntPtr e, Guid sub, Guid layer, bool permit, byte weight, List<C> cs) {
+    IntPtr f = Z(200), c = Z(40 * cs.Count);
+    for (int i = 0; i < cs.Count; i++) { int o = i * 40; G(c, o, cs[i].Key); Marshal.WriteInt32(c, o + 16, cs[i].Match); Marshal.WriteInt32(c, o + 24, cs[i].Type); Marshal.WriteInt64(c, o + 32, cs[i].Val); }
+    Marshal.WriteIntPtr(f, 16, S("S Tunnel Guard")); G(f, 64, layer); G(f, 80, sub);
+    Marshal.WriteInt32(f, 96, 1); Marshal.WriteByte(f, 104, weight);
+    Marshal.WriteInt32(f, 112, cs.Count); Marshal.WriteIntPtr(f, 120, c); Marshal.WriteInt32(f, 128, permit ? 0x1002 : 0x1001);
+    ulong id; Ok(FwpmFilterAdd0(e, f, IntPtr.Zero, out id), "FilterAdd");
+  }
+  // Программам exes закрыто всё, кроме адреса туннеля и самого компьютера; full — закрыт и туннель. Возвращает число программ под замком.
+  public static int Apply(string[] exes, string tun4, string tun6, bool full) {
+    IntPtr e = IntPtr.Zero, old = current; int n = 0;
+    try {
+      var ids = new List<C>();
+      foreach (string x in exes) { IntPtr blob; if (FwpmGetAppIdFromFileName0(x, out blob) == 0) { ids.Add(new C { Key = APP, Type = 12, Val = blob.ToInt64() }); n++; } }
+      if (n > 0) {
+        IntPtr s = Z(72); Marshal.WriteIntPtr(s, 16, S("S Tunnel Guard")); Marshal.WriteInt32(s, 32, 1);
+        Ok(FwpmEngineOpen0(null, 10, IntPtr.Zero, s, out e), "EngineOpen");
+        Ok(FwpmTransactionBegin0(e, 0), "Begin");
+        Guid sub = Guid.NewGuid(); IntPtr l = Z(72); G(l, 0, sub); Marshal.WriteIntPtr(l, 16, S("S Tunnel Guard")); Marshal.WriteInt16(l, 64, unchecked((short)0xFFE0));
+        Ok(FwpmSubLayerAdd0(e, l, IntPtr.Zero), "SubLayerAdd");
+        foreach (Guid layer in new[] { V4, V6 }) {
+          Add(e, sub, layer, true, 14, new List<C> { new C { Key = FLAGS, Type = 3, Val = 1, Match = 6 } });
+          if (!full) {
+            bool v6 = layer == V6; byte[] b = IPAddress.Parse(v6 ? tun6 : tun4).GetAddressBytes(); IntPtr a = Z(20); int type;
+            if (v6) { Marshal.Copy(b, 0, a, 16); Marshal.WriteByte(a, 16, 128); type = 0x101; }
+            else { Marshal.WriteInt32(a, 0, b[0] << 24 | b[1] << 16 | b[2] << 8 | b[3]); Marshal.WriteInt32(a, 4, -1); type = 0x100; }
+            Add(e, sub, layer, true, 13, new List<C> { new C { Key = LOCAL, Type = type, Val = a.ToInt64() } });
+          }
+          for (int i = 0; i < ids.Count; i += 100) Add(e, sub, layer, false, 1, ids.GetRange(i, Math.Min(100, ids.Count - i))); // одинаковые условия — «любая из программ»
+        }
+        Ok(FwpmTransactionCommit0(e), "Commit");
+      }
+      // новые фильтры стоят раньше, чем уходят старые: щели нет
+      current = e; if (old != IntPtr.Zero) FwpmEngineClose0(old);
+      return n;
+    } catch { if (e != IntPtr.Zero) FwpmEngineClose0(e); throw; }
+    finally { foreach (IntPtr p in mem) Marshal.FreeHGlobal(p); mem.Clear(); }
+  }
+}
+'@
+$WfpKey = ''
+function Sync-Wfp($t, [bool]$full) {
+  $exes = @($t.exes.Values | Sort-Object)
+  $key = "$full|" + ($exes -join '|')
+  if ($key -eq $script:WfpKey) { return }
+  try {
+    if (-not ('StGuardLock' -as [type])) { Add-Type -TypeDefinition $WfpCode }
+    $n = [StGuardLock]::Apply([string[]]$exes, '172.31.249.1', 'fdfe:5354:4e4c:1::1', $full)
+    $script:WfpKey = $key
+    Log 'filters' "$n$(if ($full) { ' полностью' })"
+  } catch { Log 'error' ('Второй замок: ' + $_.Exception.Message) }
+}
+
 # ---- старт ----
 New-Item -ItemType Directory -Force -Path $Dir | Out-Null
 # правила старых версий (переключаемые) больше не нужны
@@ -186,6 +261,7 @@ while ($true) {
     if ($s -ne $stamp -or ((Get-Date) - $lastScan).TotalMinutes -ge $RescanMinutes) {
       $stamp = $s
       $t = Get-Targets
+      Sync-Wfp $t ([bool]$locked)
       Sync-Rules $t
       Sync-LockRules $t ([bool]$locked)
       $lastScan = Get-Date
@@ -199,6 +275,7 @@ while ($true) {
     $healthy = Test-Healthy
     $nowLocked = $up -and -not $healthy
     if ($nowLocked -ne $locked) {
+      Sync-Wfp $t $nowLocked
       if ($nowLocked) {
         Enable-NetFirewallRule -Group $LockGroup -ErrorAction SilentlyContinue
         Log 'locked' (Get-HealthReason)
@@ -230,7 +307,7 @@ while ($true) {
           $k = $p.ExecutablePath.ToLower()
           if (-not $t.exes.ContainsKey($k)) {      # новый .exe (обновление) — сразу правило
             Add-Exe $t $p.ExecutablePath
-            if ($t.exes.ContainsKey($k)) { New-Rule $p.ExecutablePath; New-LockRule $p.ExecutablePath ([bool]$locked); Log 'rule' $p.ExecutablePath }
+            if ($t.exes.ContainsKey($k)) { Sync-Wfp $t ([bool]$locked); New-Rule $p.ExecutablePath; New-LockRule $p.ExecutablePath ([bool]$locked); Log 'rule' $p.ExecutablePath }
           }
         }
       }

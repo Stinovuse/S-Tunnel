@@ -110,6 +110,12 @@ jobs:
         timeout-minutes: 5
         run: node test/wfp-windows.js
 
+      # Программы «Только с прокси» закрыты и без брандмауэра Windows
+      - name: App guard lock works
+        timeout-minutes: 6
+        shell: powershell
+        run: ./test/guard-windows.ps1
+
       # Удаление с включённой блокировкой: интернет должен вернуться, а следы — исчезнуть
       - name: Uninstall restores the internet
         shell: pwsh

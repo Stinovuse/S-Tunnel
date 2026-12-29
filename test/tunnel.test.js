@@ -12,6 +12,7 @@ const slow = async (v) => { await wait(20); return v; };
 const stub = (f, o) => { const id = require.resolve(f); require.cache[id] = { id, filename: id, loaded: true, exports: { ...o } }; };
 stub('../src/firewall', { isActive: () => slow(ks), killSwitchStatus: () => slow({ ok: ks, closed: ks }), enable: async () => { await wait(60); ks = true; return 'ok: правила'; }, disable: async () => { await wait(10); ks = false; }, cleanupTunAddresses: () => slow(), killOldConnections: async () => 0, resetConnections: async () => 0 });
 stub('../src/leakcheck', { ownIPv4: () => slow('9.9.9.9'), ownIPv6: () => [], runAll: async () => [] });
+let locks = 0; stub('../src/wfp', { NetLock: class { async on() { locks++; this.held = true; return true; } async off() { this.held = false; } } });
 const { Tunnel } = require('../src/tunnel');
 
 async function scenario(cancelAt) {
@@ -51,7 +52,7 @@ async function dead({ reach, answers, left = false, stack = false, text, retry }
   assert.strictEqual(t.state, 'error'); assert.match(t.lastError, text); assert.ok(ks, 'интернет должен остаться закрытым'); assert.strictEqual(t.snapshot().closed, true);
   if (reach === false && !left) assert.strictEqual(core, 0, 'ядро запускать незачем');
   await wait(80); assert.strictEqual(crashed, 0, 'остановку ядра приняли за сбой'); assert.strictEqual(retried, retry ? 1 : 0); if (retry) assert.deepStrictEqual(delays, [10000]);
-  if (retry) { await t.connect({ host: '203.0.113.5', port: 1080, protocol: 'socks5', fastStack: stack }); await t.disconnect(); await wait(80); assert.strictEqual(retried, 1, 'после отключения повторов нет'); assert.strictEqual(t.state, 'off'); assert.ok(!ks); }
+  if (retry) { await t.connect({ host: '203.0.113.5', port: 1080, protocol: 'socks5', fastStack: stack }); await t.disconnect(); await wait(80); assert.strictEqual(retried, 1, 'после отключения повторов нет'); assert.strictEqual(t.state, 'off'); assert.ok(!ks); assert.ok(locks && !t.lock.held, 'второй замок снят'); }
   global.setTimeout = real;
 }
 (async () => {

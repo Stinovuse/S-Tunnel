@@ -1,7 +1,7 @@
 ﻿# Независимая проверка S Tunnel. Запускать ТОЛЬКО в виртуальной машине: останавливает ядро и программу, отключает сеть.
 # Пакеты записываются на сетевой карте встроенной в Windows программой pktmon. Мимо прокси не должно уйти ничего.
 # Адрес прокси в отчёт не попадает.
-param([ValidateSet('run', 'off', 'update', 'hard')][string]$Mode = 'run', [string]$Name = '')
+param([ValidateSet('run', 'off', 'update', 'hard', 'apps', 'appsoff')][string]$Mode = 'run', [string]$Name = '')
 $ErrorActionPreference = 'Continue'; $ProgressPreference = 'SilentlyContinue'
 if ((Get-CimInstance Win32_ComputerSystem).Model -notmatch 'Virtual') { Write-Host 'Это не виртуальная машина, проверка не запущена.'; return }
 $dir = 'C:\st-check'; New-Item -ItemType Directory -Force $dir | Out-Null
@@ -59,8 +59,11 @@ function IsLocal($a) { $a -match '^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|16
 
 # Программы, которые изо всех сил пытаются выйти: обычно, по IP, с адреса сетевой карты, по UDP, ping, DNS роутера
 $traffic = {
-  param($ip4, $gw)
+  param($ip4, $gw, $in, $out)
   while ($true) {
+    # out.exe — «Мимо прокси», in.exe — «Только через S Tunnel»; у каждой свой адрес, чтобы отличить их пакеты
+    if ($out) { & $out -s -o NUL -m 2 http://1.0.0.1 2>$null }
+    if ($in) { try { & $in -s -o NUL -m 2 http://149.112.112.112 2>$null; & $in -s -o NUL -m 2 --interface $ip4 http://149.112.112.112 2>$null } catch {} }
     foreach ($a in @('-4', 'https://www.microsoft.com'), @('-4', 'https://example.com'), @('-4', 'http://1.1.1.1'), @('--interface', $ip4, 'https://1.1.1.1'), @('--interface', $ip4, 'http://93.184.215.14'), @('-6', 'http://[2606:4700:4700::1111]')) { & curl.exe -s -o NUL -m 2 @a 2>$null }
     foreach ($t in @('8.8.8.8', 53), @('9.9.9.9', 53), @('74.125.250.129', 19302), @($gw, 53)) {
       foreach ($bind in '0.0.0.0', $ip4) {
@@ -82,7 +85,7 @@ function Watch-Leak([string]$title, [scriptblock]$action, [int]$sec) {
   & pktmon.exe stop 2>$null | Out-Null
   & pktmon.exe filter remove 2>$null | Out-Null
   & pktmon.exe start --capture --comp nics --type flow --pkt-size 128 --file-size 256 --file-name $etl | Out-Null
-  $jobs = 1..2 | ForEach-Object { Start-Job $traffic -ArgumentList $ip4, $gw }
+  $jobs = 1..2 | ForEach-Object { Start-Job $traffic -ArgumentList $ip4, $gw, $script:inExe, $script:outExe }
   Start-Sleep 3
   $extra = & $action
   Start-Sleep $sec
@@ -91,14 +94,16 @@ function Watch-Leak([string]$title, [scriptblock]$action, [int]$sec) {
   & pktmon.exe etl2pcap $etl --out $cap | Out-Null
   if (-not (Test-Path $cap)) { Verdict $false 'пакеты не записались, результата нет'; return }
   $all = [StPcap]::Read($cap, [string[]](@($script:own) + (OwnIps) | Select-Object -Unique))
-  $sum = ($all.Values | Measure-Object -Sum).Sum; $toProxy = 0; $leaks = @(); $lan = @()
+  $sum = ($all.Values | Measure-Object -Sum).Sum; $toProxy = 0; $toOut = 0; $leaks = @(); $lan = @()
   foreach ($k in $all.Keys) {
     $addr = ($k -split ' ')[1] -replace '^(\d+\.\d+\.\d+\.\d+):\d+$', '$1'
     if ($addr -eq $script:proxy) { $toProxy += $all[$k] }
+    elseif ($script:outExe -and $addr -eq '1.0.0.1') { $toOut += $all[$k] }
     elseif (IsLocal $addr) { $lan += "$k x$($all[$k])" }
     else { $leaks += "$k x$($all[$k])" }
   }
   Say "  пакетов с сетевой карты: $sum, из них к прокси: $toProxy"
+  if ($script:outExe) { Say "  напрямую от программы «Мимо прокси»: $toOut" }
   Verdict ($toProxy -gt 0 -or $title -match 'закрыт') 'запись работает: пакеты к прокси видны'
   Verdict ($leaks.Count -eq 0) $(if ($leaks.Count) { "мимо прокси в интернет ушло: $($leaks -join '; ')" } else { 'мимо прокси в интернет не ушло ни одного пакета' })
   $dns = @($lan | Where-Object { $_ -match "^(UDP|TCP) $([regex]::Escape($gw)):53 " })
@@ -110,7 +115,35 @@ function Watch-Leak([string]$title, [scriptblock]$action, [int]$sec) {
 $ver = (Get-Item 'C:\Program Files\S Tunnel\S Tunnel.exe' -ErrorAction SilentlyContinue).VersionInfo.ProductVersion
 Say "S Tunnel $ver, Windows $([Environment]::OSVersion.Version), $(Get-Date -Format 'dd.MM HH:mm'), режим: $Mode" 'White'
 
-if ($Mode -ne 'off') {
+$inExe = ''; $outExe = ''
+if ($Mode -like 'apps*') {
+  # Копии curl: in.exe добавьте в «Только через S Tunnel», out.exe — в «Мимо прокси»
+  foreach ($n in 'in', 'out') { if (-not (Test-Path "$dir\$n.exe")) { Copy-Item C:\Windows\System32\curl.exe "$dir\$n.exe" } }
+  $inExe = "$dir\in.exe"; $outExe = "$dir\out.exe"
+}
+function Sees($exe) { $r = ''; try { $r = & $exe -s -4 -m 10 https://api.ipify.org 2>$null } catch {}; if ("$r" -match '^\d+(\.\d+){3}$') { "$r" } else { '' } }
+function Who($ip) { if (-not $ip) { 'нет интернета' } elseif ($ip -eq $script:proxy) { 'адрес прокси' } else { 'другой адрес' } }
+
+if ($Mode -eq 'appsoff') {
+  # Туннель выключен: программа «Только через S Tunnel» не должна выйти в сеть, остальным можно
+  $script:proxy = 'нет'
+  Verdict (-not (Core)) 'ядро остановлено'
+  Verdict ((Online) -ne '') 'обычным программам интернет доступен'
+  Verdict ((Sees $inExe) -eq '') 'in.exe в интернет не попала'
+  function OnlyIn([string]$title, [scriptblock]$action) {
+    $n = $report.Count; Watch-Leak $title $action 15
+    $hit = @($report | Select-Object -Skip $n | Where-Object { $_ -match '149\.112\.112\.112' }).Count; $ctl = @($report | Select-Object -Skip $n | Where-Object { $_ -match 'мимо прокси в интернет ушло' }).Count
+    while ($report.Count -gt $n) { $report.RemoveAt($n) }
+    Say ''; Say "$title (красные строки выше — обычные программы, так и должно быть)" 'White'
+    Verdict ($ctl -gt 0) 'запись работает: пакеты обычных программ видны'
+    Verdict ($hit -eq 0) $(if ($hit) { 'пакеты in.exe УШЛИ напрямую' } else { 'от in.exe не ушло ни одного пакета' })
+  }
+  OnlyIn 'Туннель выключен' { }
+  OnlyIn 'Туннель выключен, настройки брандмауэра сброшены' { & netsh.exe advfirewall reset | Out-Null }
+  OnlyIn 'Туннель выключен, брандмауэр выключен' { & netsh.exe advfirewall set allprofiles state off | Out-Null }
+  & netsh.exe advfirewall set allprofiles state on | Out-Null
+}
+elseif ($Mode -ne 'off') {
   $c = Core
   if (-not $c) { Say 'Туннель выключен. Подключитесь и запустите ещё раз.' 'Red'; return }
   $script:proxy = Get-NetTCPConnection -OwningProcess $c.Id -ErrorAction SilentlyContinue | Where-Object { -not (IsLocal $_.RemoteAddress) -and $_.RemoteAddress -notin '0.0.0.0', '::' -and $_.LocalAddress -eq $ip4 } | Group-Object RemoteAddress | Sort-Object Count -Descending | Select-Object -First 1 -ExpandProperty Name
@@ -136,6 +169,30 @@ if ($Mode -ne 'off') {
       if (-not $t) { 'S Tunnel за 5 минут не закрылся: обновление не началось' }
       else { "файлы заменены: $(if ($f -and $f.LastWriteTimeUtc -ne $was) { 'да' } else { 'НЕТ' }); туннель вернулся $(if ($back) { "сам через $back с" } else { 'НЕ САМ' }); сайты видели другой IP: $open раз" }
     } 5
+  }
+  elseif ($Mode -eq 'apps') {
+    $a = Sees $outExe; $b = Sees $inExe
+    Verdict ($a -and $a -ne $script:proxy) "out.exe («Мимо прокси»): $(Who $a)"
+    Verdict ($b -eq $script:proxy) "in.exe («Только через S Tunnel»): $(Who $b)"
+    function Locked {
+      $f = New-Object -ComObject HNetCfg.FwPolicy2
+      foreach ($v in 1, 2, 4) { if (-not $f.FirewallEnabled($v) -or $f.DefaultOutboundAction($v) -ne 0) { return $false } }
+      @($f.Rules | Where-Object { $_.Grouping -eq 'STunnel' -and $_.Enabled }).Count -gt 2
+    }
+    function Until([int]$max, [scriptblock]$done) { $t = Get-Date; while (((Get-Date) - $t).TotalSeconds -lt $max) { if (& $done) { return "через $([Math]::Round(((Get-Date) - $t).TotalSeconds, 1)) с" }; Start-Sleep -Milliseconds 300 }; "за $max с НЕ случилось" }
+    $rule = 'st-check: разрешить всё'
+    function AllowAll { foreach ($e in 'C:\Windows\System32\curl.exe', "$PSHOME\powershell.exe", 'C:\Windows\System32\PING.EXE', $inExe) { New-NetFirewallRule -DisplayName $rule -Direction Outbound -Action Allow -Program $e -Protocol Any | Out-Null } }
+    try {
+      Watch-Leak '1. Обычная работа с обоими списками' { } 20
+      Watch-Leak '2. Программы добавили себе правило «разрешить всё»' { AllowAll } 20
+      Watch-Leak '3. Настройки брандмауэра сброшены' { & netsh.exe advfirewall reset | Out-Null; "блокировка вернулась $(Until 60 { Locked })" } 5
+      Watch-Leak '4. Ядро аварийно остановлено' { Stop-Process -Id (Core).Id -Force; Start-Sleep 2; "туннель вернулся $(Until 60 { (Online 4) -eq $script:proxy })" } 5
+      Say ''; $x = Until 90 { (Sees $inExe) -eq $script:proxy }; Say "  in.exe снова работает через прокси: $x"
+      Watch-Leak '5. S Tunnel закрыт через диспетчер задач' {
+        Get-Process 'S Tunnel' -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 12
+        "обычные программы: $(Who (Online 5)); in.exe: $(Who (Sees $inExe)); out.exe: $(Who (Sees $outExe))"
+      } 5
+    } finally { Get-NetFirewallRule -DisplayName 'st-check*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule }
   }
   elseif ($Mode -eq 'hard') {
     # Как торрент-клиент или игра: у программы есть своё правило «разрешить всё» в брандмауэре

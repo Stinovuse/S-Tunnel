@@ -5,7 +5,7 @@
   const render = mountView($('view'), $('root'));
   const S = {
     // из главного процесса
-    settings: {}, tunnel: 'off', lastError: '', leaks: [], checkedAt: 0, health: null, phase: 0, left: false, closed: true, places: { zone: Intl.DateTimeFormat().resolvedOptions().timeZone },
+    settings: {}, tunnel: 'off', lastError: '', leaks: [], checkedAt: 0, health: null, phase: 0, left: false, holds: true, closed: true, places: { zone: Intl.DateTimeFormat().resolvedOptions().timeZone },
     programs: [], guarded: [], excluded: [], guard: null, byp: null, upd: { state: 'idle', version: '' }, log: [], max: false, ip: '',
     // только этого окна
     tab: 'home', sub: '', open: '', planet: false, held: false, query: '', picked: {}, installed: null, form: {}, saved: true, done: false, pass: false, stopping: false, sure: 0, checking: false, copied: false, legacy: false, sp: null, spRun: false, dns: null,
@@ -131,7 +131,7 @@
     const flat = rows.map((r, i) => { const b = blank; return { name: r.name, text: b ? (wait ? 'Проверяю' : 'Не проверено') : r.detail.charAt(0).toUpperCase() + r.detail.slice(1), color: b ? (wait ? '#aebeff' : '#7584ab') : r.ok && !r.warn ? green : amber, icon: b ? (wait ? LOAD : DASH) : r.ok && !r.warn ? OK : WARN, spin: b && wait ? 's6-spin' : '', edge: i ? 'border-top-width: 1px' : 'border-top: 0 !important',
       fill: b ? (wait ? '#3d4f94' : '#1a2446') : r.ok && !r.warn ? '#2f8f55' : '#a8743a', line: b ? (wait ? '#aebeff' : '#33426f') : r.ok && !r.warn ? green : amber }; });
     const problem = S.health?.problems?.[0] || '';
-    const shut = S.left || S.closed; // при ошибке до включения защиты интернет ещё открыт
+    const shut = S.left ? S.holds : S.closed; // при ошибке до включения защиты интернет ещё открыт
 
     // программы
     const apps = tab === 'apps' ? allApps() : [], busyApps = !!S.appBusy;
@@ -166,8 +166,8 @@
       isTabHome: tab === 'home', goHome: () => set({ tab: 'home', sub: '' }), panelTitle: { apps: 'Приложения', check: 'Защита', bypass: 'Обход', settings: 'Настройки' }[tab] || '',
       // статус
       swap: ['off', 'connecting', 'on', 'fail', 'warn', 'lost'].indexOf(st) + (conn ? step : 0) + (S.stopping ? 1 : 0) & 1 ? 's6-in1' : 's6-in0', toggle,
-      stateTitle: S.stopping ? 'Отключаю…' : only ? (byp?.busy ? 'Запускаю обход' : bypHalf ? 'Обход частично' : bypOn ? 'Обход включён' : 'Обход выключен') : { off: 'Отключено', connecting: 'Подключение…', on: 'Защищено', warn: 'Есть проблема', fail: S.left ? 'Интернет закрыт' : 'Нет ответа', lost: 'Связь оборвалась' }[st],
-      stateSub: S.stopping ? 'Возвращаю настройки Windows' : only ? (byp?.busy || (bypHalf ? byp.error || 'Выберите другую стратегию в разделе «Обход»' : bypOn ? 'Прокси не используется, сайты видят ваш IP' : 'Нажмите, чтобы открыть Discord, YouTube и Telegram')) : { off: set0.host ? 'Нажмите, чтобы подключиться' : 'Сначала укажите прокси', connecting: ['Закрываю прямой выход в интернет', 'Поднимаю туннель до прокси', 'Проверяю, нет ли утечек'][step], on: S.ip ? `Сайты видят ${S.ip}, ${place.city}` : `Сайты видят IP прокси, ${place.city}`, warn: problem || 'Откройте раздел «Защита»', fail: S.left ? 'Защита осталась после сбоя. Нажмите, чтобы подключить прокси' : `${shut ? 'Интернет закрыт.' : 'Интернет открыт без прокси.'} ${S.lastError ? S.lastError.charAt(0).toUpperCase() + S.lastError.slice(1) : 'Нажмите, чтобы повторить'}`, lost: 'Интернет закрыт, восстанавливаю туннель' }[st],
+      stateTitle: S.stopping ? 'Отключаю…' : only ? (byp?.busy ? 'Запускаю обход' : bypHalf ? 'Обход частично' : bypOn ? 'Обход включён' : 'Обход выключен') : { off: 'Отключено', connecting: 'Подключение…', on: 'Защищено', warn: 'Есть проблема', fail: S.left ? (shut ? 'Интернет закрыт' : 'Защита сбилась') : 'Нет ответа', lost: 'Связь оборвалась' }[st],
+      stateSub: S.stopping ? 'Возвращаю настройки Windows' : only ? (byp?.busy || (bypHalf ? byp.error || 'Выберите другую стратегию в разделе «Обход»' : bypOn ? 'Прокси не используется, сайты видят ваш IP' : 'Нажмите, чтобы открыть Discord, YouTube и Telegram')) : { off: set0.host ? 'Нажмите, чтобы подключиться' : 'Сначала укажите прокси', connecting: ['Закрываю прямой выход в интернет', 'Поднимаю туннель до прокси', 'Проверяю, нет ли утечек'][step], on: S.ip ? `Сайты видят ${S.ip}, ${place.city}` : `Сайты видят IP прокси, ${place.city}`, warn: problem || 'Откройте раздел «Защита»', fail: S.left ? (shut ? 'Защита осталась после сбоя. Нажмите, чтобы подключить прокси' : 'Интернет открыт без прокси. Нажмите, чтобы подключить прокси') : `${shut ? 'Интернет закрыт.' : 'Интернет открыт без прокси.'} ${S.lastError ? S.lastError.charAt(0).toUpperCase() + S.lastError.slice(1) : 'Нажмите, чтобы повторить'}`, lost: 'Интернет закрыт, восстанавливаю туннель' }[st],
       powerLabel: S.sure && mini ? 'Нажмите ещё раз, чтобы отключить' : only ? (bypOn ? 'Выключить обход' : 'Включить обход') : off ? 'Подключить' : conn ? 'Отменить подключение' : bad && !S.left ? 'Повторить подключение' : bad ? 'Подключить' : 'Отключить',
       netLive: lowMode === 'speed' && !!sp, netIdle: lowMode === 'speed' && !sp, netIdleText: 'Скорость не измерялась', down: sp ? num(sp[0], 1) : '', up: sp ? num(sp[1], 1) : '', netTail: sp && sp[2] && !S.spRun ? `Мбит/с, пинг ${sp[2]} мс` : 'Мбит/с',
       hasLow: !!lowMode, deskLow: lowMode === 'speed' && !sp && !S.spRun ? 'Измерить скорость' : lowMode === 'free' ? 'Вернуть обычный интернет' : lowMode === 'again' ? 'Подключить заново' : S.spRun ? 'Остановить' : 'Повторить', lowBtn: lowMode === 'free' ? 'Вернуть обычный интернет' : lowMode === 'again' ? 'Подключить заново' : S.spRun ? 'Остановить' : sp ? 'Повторить' : 'Измерить', lowAct: lowMode === 'free' ? stop : lowMode === 'again' ? () => api.connect().catch((e) => toast(cleanErr(e))) : measure,
@@ -242,7 +242,7 @@
   api.init().then(async (d) => {
     S.log = d.log.slice();
     set({ settings: d.settings, upd: { ...d.update }, places: d.places, programs: d.programs, phase: d.phase });
-    takeState(d.status); set({ left: d.killSwitchLeft });
+    takeState(d.status); set({ left: d.killSwitchLeft, holds: d.killSwitchHolds !== false });
     set({ health: await api.health().catch(() => null) });
     api.bypassStatus().then((byp) => set({ byp })).catch(() => {});
     if (!d.settings.host && d.settings.mode !== 'bypass') set({ tab: 'settings', sub: 'proxy' });

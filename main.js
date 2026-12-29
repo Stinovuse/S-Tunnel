@@ -11,6 +11,7 @@ const tz = require('./src/timezone');
 const privacy = require('./src/privacy');
 const protect = require('./src/protect');
 const { Updater } = require('./src/updater');
+const { FirewallWatch } = require('./src/fwwatch');
 const { HealthMonitor } = require('./src/health');
 const { AppGuard } = require('./src/appguard');
 const { WakeGuard } = require('./src/wake');
@@ -370,6 +371,11 @@ tunnel.on('state', (st) => {
   if (on !== was && ['on', 'off'].includes(st.state) && loadSettings().bypass.enabled) bypass.apply().catch(() => {});
 });
 
+// ---- Сторож блокировки: брандмауэр выключили или сбросили — возвращаем за секунды ----
+const fwWatch = new FirewallWatch({ tunnel, onFix: (why) => {
+  if (Notification.isSupported()) new Notification({ title: 'S Tunnel вернул блокировку', body: `Другая программа изменила настройки: ${why}. Обычно это антивирус или «чистильщик».`, icon: path.join(__dirname, 'assets', 'icon.png') }).show();
+} });
+
 // ---- Постоянный контроль: все пункты проверки каждые 30 с ----
 const health = new HealthMonitor({
   tunnel,
@@ -590,6 +596,11 @@ function setAutostart(on) {
   execFile('schtasks.exe', args, { windowsHide: true }, () => {});
 }
 
+// Осталась ли блокировка после сбоя и держит ли она на самом деле (брандмауэр могли сбросить)
+async function leftover() {
+  if (tunnel.state !== 'off' || !(await firewall.isActive().catch(() => false))) return { killSwitchLeft: false };
+  return { killSwitchLeft: true, killSwitchHolds: (await firewall.killSwitchStatus().catch(() => ({ ok: false }))).ok };
+}
 ipcMain.handle('get-init', async () => ({
   settings: publicSettings(loadSettings()),
   status: tunnel.snapshot(),
@@ -598,7 +609,7 @@ ipcMain.handle('get-init', async () => ({
   phase: tunnel.phase || 0,
   places: places(),
   programs,
-  killSwitchLeft: tunnel.state === 'off' ? await firewall.isActive().catch(() => false) : false,
+  ...(await leftover()),
 }));
 
 ipcMain.handle('save-settings', (_e, inc) => {
@@ -881,6 +892,7 @@ app.whenReady().then(async () => {
   await protect.lockState(path.dirname(FAKEIP_DB)).catch((e) => tunnel.log(`Папка состояния: ${e.message}`));
   guard.start().catch((e) => tunnel.log(`Фоновая защита приложений: ${e.message}`));
   health.start();
+  fwWatch.start();
   powerMonitor.on('suspend', () => wake.sleep());
   powerMonitor.on('resume', () => wake.wake().catch((e) => tunnel.log(`После сна: ${e.message}`)));
   bypass.start();

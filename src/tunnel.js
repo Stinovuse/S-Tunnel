@@ -12,7 +12,6 @@ const firewall = require('./firewall');
 const leak = require('./leakcheck');
 const session = require('./session');
 
-const MAX_RESTARTS = 5;
 // Таблица FakeIP («198.18.x.x = сайт»): переживает перезапуски ядра, удаляется при выходе из S Tunnel.
 // Папка доступна только Администраторам и SYSTEM.
 const FAKEIP_DB = path.join(process.env.ProgramData || 'C:\\ProgramData', 'STunnel', 'fakeip.db');
@@ -294,7 +293,7 @@ class Tunnel extends EventEmitter {
       this.gen += 1; gen = this.gen; // ядро останавливаем сами: это не сбой, перезапускать его не нужно
       this.killCore();
       // kill switch оставляем включённым: лучше без интернета, чем с утечкой
-      const closed = await firewall.isActive().catch(() => false);
+      const closed = (await firewall.killSwitchStatus().catch(() => ({ ok: false }))).ok; // смотрим сами правила, а не запись о них
       if (this.gen !== gen) return;
       if (e.dead) this.deadTries += 1;
       this.setState('error', { lastError: e.dead ? `${e.message}, пробую снова` : e.message, closed });
@@ -356,12 +355,11 @@ class Tunnel extends EventEmitter {
     const gen = this.gen;
     this.log(`Ядро неожиданно остановилось (код ${code}). Интернет заблокирован kill switch'ем — утечки нет.`);
     this.setState('broken', { lastError: `Ядро остановилось (код ${code})` });
-    if (this.restarts >= MAX_RESTARTS) {
-      this.log('Автоперезапуск исчерпан. Нажмите «Подключить» или «Отключить защиту».');
-      return;
-    }
+    // сбои с большими перерывами не складываются
+    if (Date.now() - (this.crashedAt || 0) > 5 * 60000) this.restarts = 0;
+    this.crashedAt = Date.now();
     this.restarts += 1;
-    await new Promise((r) => setTimeout(r, 3000 * this.restarts));
+    await new Promise((r) => setTimeout(r, Math.min(60, 3 * this.restarts) * 1000));
     if (this.stopping || gen !== this.gen) return;
     try {
       await this.startCore();
@@ -379,9 +377,14 @@ class Tunnel extends EventEmitter {
 
   /** Восстановить правила kill switch (если их кто-то изменил или выключил брандмауэр). */
   async repairKillSwitch() {
-    if (!this.fwParams || this.state !== 'on') return;
-    this.log('Kill switch повреждён — восстанавливаю правила брандмауэра…');
+    if (!this.guarded()) return false;
     await firewall.enable(this.fwParams);
+    return true;
+  }
+
+  /** Прямой выход сейчас должен быть закрыт: туннель включён, оборвался или не смог подключиться. */
+  guarded() {
+    return !!this.fwParams && !this.stopping && (this.state === 'on' || this.state === 'broken' || (this.state === 'error' && this.closed));
   }
 
   /** Закрыть соединения, открытые до туннеля (они шли бы мимо него с реальным IP). */

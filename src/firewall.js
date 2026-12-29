@@ -181,6 +181,10 @@ async function enable(o) {
   const local = [...complement(4, [TUN_V4, '127.0.0.0/8']), ...complement(6, [TUN_V6, '::1'])].join(',');
   const remoteEx = [o.proxyIp, ...(o.allowLan ? LAN : [])];
   const remote = [...complement(4, remoteEx), ...complement(6, remoteEx)].join(',');
+  // Все протоколы (6in4, GRE, ESP…) и порты DHCP в интернет: программа со своим правилом «разрешить всё»
+  // иначе отправила бы их мимо туннеля. Локальные адреса не трогаем, чтобы DHCP продолжал работать.
+  const inetEx = [o.proxyIp, ...LAN, '0.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '255.255.255.255', '::/127', 'fc00::/7'];
+  const inet = [...complement(4, inetEx), ...complement(6, inetEx)].join(',');
   // Исключения работают через ядро (правило process_path -> direct), поэтому прямой выход
   // разрешён только sing-box.exe — программы по-прежнему не могут выйти мимо туннеля сами.
   // UDP-ретранслятор SOCKS5 выдаёт порт динамически: порт не ограничиваем, адрес — только IP прокси.
@@ -197,7 +201,8 @@ $st = $null
 if (Test-Path $state) { try { $st = Get-Content -Raw -Path $state | ConvertFrom-Json } catch {} }
 $fast = ${o.direct ? '$false' : '$true'}
 # Медленный способ нужен, если ещё не выключали чужие разрешающие правила (в т.ч. при смене режима на ходу)
-$needDisable = (-not $fast) -and -not ($st -and $st.slow)
+# Проверяем каждый раз: новые программы и обновления Windows добавляют свои разрешающие правила
+$needDisable = -not $fast
 # Один проход по всем правилам: наши старые правила + разрешающие исходящие, которые надо выключить
 $ours = @(); $toDisable = New-Object System.Collections.ArrayList
 foreach ($r in $fw.Rules) {
@@ -238,6 +243,7 @@ if ($fast) {
   Add-FwBlock 'STunnel: запрет мимо туннеля (UDP)' 17 ${q(local)} ${q(remote)} '1-66,68-546,548-65535'
   Add-FwBlock 'STunnel: запрет мимо туннеля (ICMP)' 1 ${q(local)} ${q(remote)} ''
   Add-FwBlock 'STunnel: запрет мимо туннеля (ICMPv6)' 58 ${q(local)} ${q(remote)} ''
+  Add-FwBlock 'STunnel: запрет мимо туннеля (все протоколы)' 256 ${q(local)} ${q(inet)} ''
 }
 & netsh.exe advfirewall set allprofiles state on | Out-Null
 foreach ($v in 1, 2, 4) { Set-Outbound $v 'blockoutbound' }
@@ -441,7 +447,7 @@ $names = @(@($fw.Rules) | Where-Object { $_.Grouping -eq '${GROUP}' -and $_.Enab
 $blockNames = @(@($fw.Rules) | Where-Object { $_.Grouping -eq '${GROUP}' -and $_.Enabled -and $_.Action -eq 0 } | ForEach-Object { $_.Name })
 $fastMode = $blockNames.Count -gt 0
 $needed = @('STunnel: ядро -> прокси', 'STunnel: трафик внутри туннеля')
-if ($fastMode) { $needed += @('STunnel: запрет мимо туннеля (TCP)', 'STunnel: запрет мимо туннеля (UDP)') }
+if ($fastMode) { $needed += @('STunnel: запрет мимо туннеля (TCP)', 'STunnel: запрет мимо туннеля (UDP)', 'STunnel: запрет мимо туннеля (все протоколы)') }
 foreach ($need in $needed) {
   if ($names -notcontains $need) { $problems += ('нет правила «' + $need + '»') }
 }

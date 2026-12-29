@@ -13,6 +13,8 @@ assert.strictEqual(problem(reg({ rules: rule('{9}', 'Allow') }), false).kind, 'r
 assert.strictEqual(problem(reg({ rules: rule('{1}', 'Allow', 1) + rule('{2}', 'Block', 1, 'FALSE') }), false).kind, 'rules');
 assert.strictEqual(problem(reg({ rules: rule('{1}', 'Allow', 1) + rule('{2}', 'Block', 1) + rule('{3}', 'Allow') }), false), null, 'при запрещающих правилах чужие не важны');
 assert.strictEqual(problem(reg({ rules: rule('{1}', 'Allow', 1) + rule('{3}', 'Allow') }), true).kind, 'foreign');
+// правила изоляции самой Windows лежат в разделе с таким же именем: из-за них блокировка зря перестраивалась раз в минуту
+assert.strictEqual(problem(reg({ rules: rule('{1}', 'Allow', 1) }) + `\r\n${K}\\RestrictedServices\\AppIso\\FirewallRules\r\n${rule('{4}', 'Allow')}`, true), null);
 assert.strictEqual(problem(reg({ rules: rule('{1}', 'Allow', 1) + rule('{3}', 'Allow', 0, 'FALSE') + rule('{4}', 'Allow', 0, 'TRUE', 'In') }), true), null);
 assert.strictEqual(problem('мусор', false), null);
 (async () => {

@@ -17,7 +17,12 @@ const PROFILES = { domainprofile: 'Domain', standardprofile: 'Private', publicpr
 function problem(text, direct) {
   const prof = {}; const ours = new Set(); let foreign = 0, key = '';
   for (const line of text.split(/\r?\n/)) {
-    if (/^HKEY_/i.test(line)) { key = line.trim().split('\\').pop().toLowerCase(); continue; }
+    if (/^HKEY_/i.test(line)) {
+      key = line.trim().split('\\').pop().toLowerCase();
+      // RestrictedServices\AppIso\FirewallRules — правила изоляции самой Windows: их не выключить, и доступа мимо туннеля они не дают
+      if (/\\RestrictedServices\\/i.test(line)) key = '';
+      continue;
+    }
     if (PROFILES[key]) {
       const m = line.match(/^\s+(EnableFirewall|DefaultOutboundAction)\s+REG_DWORD\s+0x([0-9a-f]+)/i);
       if (m) (prof[key] ||= {})[m[1].toLowerCase()] = parseInt(m[2], 16);

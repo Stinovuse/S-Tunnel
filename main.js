@@ -144,12 +144,12 @@ health.on('change', ({ ok, problems, notify: loud }) => {
     const guarded = loadSettings().guardedApps.length > 0;
     alerted = true;
     for (const p of problems) log(`ПРОБЛЕМА: ${p}`);
-    if (guarded) log('Приложения «Только через S Tunnel» отключены от интернета до устранения проблемы');
-    notify('S Tunnel: проблема с защитой', problems.slice(0, 3).join('\n') + (guarded ? '\nПриложения «Только через S Tunnel» отключены от интернета.' : ''), () => ctx.window.show());
+    if (guarded) log('Программы «Только с прокси» отключены от интернета до устранения проблемы');
+    notify('S Tunnel: проблема с защитой', problems.slice(0, 3).join('\n') + (guarded ? '\nПрограммы «Только с прокси» отключены от интернета.' : ''), () => ctx.window.show());
   } else if (ok && alerted) {
     alerted = false;
     log('Все проверки снова пройдены');
-    notify('S Tunnel: всё снова в порядке', 'Все проверки пройдены. Приложения «Только через S Tunnel» снова работают.');
+    notify('S Tunnel: всё снова в порядке', 'Все проверки пройдены. Программы «Только с прокси» снова работают.');
   }
 });
 

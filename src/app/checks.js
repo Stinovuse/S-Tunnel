@@ -19,7 +19,7 @@ module.exports = function addChecks(ctx) {
     const st = await firewall.guardStatus();
     const ok = st.task === 'Running' && st.firewall;
     const why = st.task !== 'Running' ? `фоновая задача не работает (${st.task})` : 'брандмауэр Windows выключен';
-    return [{ key: 'guard', name: 'Защита «Только через S Tunnel»', ok,
+    return [{ key: 'guard', name: 'Защита «Только с прокси»', ok,
       detail: ok ? `работает (${s.guardedApps.length} прил.)` : `не работает: ${why}` }];
   }
 

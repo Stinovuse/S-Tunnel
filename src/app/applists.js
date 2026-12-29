@@ -70,7 +70,7 @@ module.exports = function createAppLists(ctx) {
   async function add(which, entries) {
     const s = loadSettings();
     const key = listKey(which), guarded = key === LISTS.guarded;
-    const other = s[guarded ? LISTS.excluded : LISTS.guarded], otherName = guarded ? '«Исключения»' : '«Только через S Tunnel»';
+    const other = s[guarded ? LISTS.excluded : LISTS.guarded], otherName = guarded ? '«Мимо прокси»' : '«Только с прокси»';
     const errors = [];
     for (const e of entries) {
       const err = validateEntry(e);

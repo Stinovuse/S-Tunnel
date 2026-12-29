@@ -60,4 +60,4 @@ if (Test-Path $locState) {
   Remove-Item -Force -Path $locState -ErrorAction SilentlyContinue
 }
 Write-Host 'Готово. Интернет должен работать.'
-Write-Host 'Приложения из списка «Только через S Tunnel» по-прежнему выходят в интернет только через туннель — так задумано.'
+Write-Host 'Программы с правилом «Только с прокси» по-прежнему выходят в интернет только через туннель — так задумано.'

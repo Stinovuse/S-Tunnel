@@ -1,8 +1,8 @@
 {
   "name": "s-tunnel",
   "productName": "S Tunnel",
-  "version": "0.21.3-beta.2",
-  "description": "Весь трафик Windows через личный HTTP/HTTPS-прокси без утечек реального IP",
+  "version": "0.21.3-beta.3",
+  "description": "Весь трафик Windows через личный прокси, без утечек настоящего IP",
   "main": "main.js",
   "private": true,
   "scripts": {

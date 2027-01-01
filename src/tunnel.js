@@ -120,15 +120,27 @@ class Tunnel extends EventEmitter {
 
   /** Программы, у которых сейчас открыты соединения в туннеле: [{path, direct}]. Адреса сайтов не читаются. */
   async programs() {
-    if (this.state !== 'on' || !this.api) return [];
-    const r = await fetch(`http://127.0.0.1:${this.api.port}/connections`, { headers: { Authorization: `Bearer ${this.api.secret}` }, signal: AbortSignal.timeout(3000) });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const out = new Map();
-    for (const c of (await r.json()).connections || []) {
+    for (const c of await this.connections()) {
       const p = String((c.metadata && c.metadata.processPath) || '').replace(/ \([^()\\/]*\)$/, ''); // «…\app.exe (имя пользователя)»
       if (p) out.set(p.toLowerCase(), { path: p, direct: (c.chains || []).includes('direct') });
     }
     return [...out.values()];
+  }
+
+  /** Сколько байт пришло по каждому TCP-соединению через прокси: [{id, down}]. */
+  async flows() {
+    return (await this.connections())
+      .filter((c) => c.metadata?.network === 'tcp' && !(c.chains || []).includes('direct'))
+      .map((c) => ({ id: c.id, down: Number(c.download) || 0 }));
+  }
+
+  /** Открытые соединения по данным ядра. */
+  async connections() {
+    if (this.state !== 'on' || !this.api) return [];
+    const r = await fetch(`http://127.0.0.1:${this.api.port}/connections`, { headers: { Authorization: `Bearer ${this.api.secret}` }, signal: AbortSignal.timeout(3000) });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return (await r.json()).connections || [];
   }
 
   /**

@@ -16,6 +16,7 @@ const protect = require('./src/protect');
 const { Updater } = require('./src/updater');
 const { FirewallWatch } = require('./src/fwwatch');
 const { HealthMonitor } = require('./src/health');
+const { StallWatch } = require('./src/stall');
 const { AppGuard } = require('./src/appguard');
 const { WakeGuard } = require('./src/wake');
 const { Bypass } = require('./src/bypass');
@@ -153,6 +154,18 @@ health.on('change', ({ ok, problems, notify: loud }) => {
   }
 });
 
+// Прокси завис: IP скрыт, поэтому защищённые программы не трогаем, только предупреждаем
+const stall = new StallWatch({ tunnel });
+stall.on('change', (stalled) => {
+  health.stalled = stalled;
+  ctx.send('health', health.snapshot());
+  ctx.tray.update();
+  if (tunnel.state !== 'on') return; // туннель отключили или он оборвался: об этом скажут и без нас
+  log(stalled ? 'Прокси завис: загрузки через него замирают. IP скрыт, утечки нет' : 'Прокси снова работает: загрузки проходят');
+  if (stalled) notify('S Tunnel: прокси завис', 'IP скрыт, но сайты почти не грузятся. Дело может быть в прокси или в вашем интернете.', () => ctx.window.show());
+  else notify('S Tunnel: прокси снова работает', 'Загрузки через прокси проходят.');
+});
+
 // ---- Подключить и отключить ----
 async function connect() {
   ctx.disguise.forget();
@@ -188,6 +201,7 @@ app.whenReady().then(async () => {
   guard.start().catch((e) => log(`Фоновая защита приложений: ${e.message}`));
   health.start();
   fwWatch.start();
+  stall.start();
   powerMonitor.on('suspend', () => wake.sleep());
   powerMonitor.on('resume', () => wake.wake().catch((e) => log(`После сна: ${e.message}`)));
   bypass.start();

@@ -59,6 +59,8 @@ jobs:
           node test/docs.test.js
           if ($LASTEXITCODE -ne 0) { exit 1 }
           node test/updater.test.js
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          node test/stall.test.js
 
       - name: Validate generated configs with real sing-box
         shell: pwsh
@@ -76,6 +78,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           ./bin/sing-box.exe check -c sb-test-api.json
           if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      # Отдают ли сайты для проверки зависания нужный файл. Их недоступность сборку не останавливает
+      - name: Stall probe sites
+        continue-on-error: true
+        timeout-minutes: 3
+        run: node test/stall.test.js --net
 
       # Сборка не должна зависеть от того, доступен ли сейчас GitHub API
       - name: Bypass tools on real Windows

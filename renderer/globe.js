@@ -72,7 +72,7 @@ class Globe {
   }
   // Новая цель камеры. st: off | connecting | on | warn | fail | lost; a, b — номера сот «Вы» и прокси
   updateView(v) {
-    const { st, ai, bi, p, box, planet } = v, a = DOTS[ai], b = DOTS[bi], off = st === 'off', up = !!v.up;
+    const { ai, bi, p, box, planet } = v, st = v.st === 'stuck' ? 'warn' : v.st, a = DOTS[ai], b = DOTS[bi], off = st === 'off', up = !!v.up;
     this.view = { a, b, ai, bi, st: st === 'warn' ? 'on' : st, city: v.city, warn: st === 'warn', guess: v.guess }; this.litRGB = v.lit; this.state.planet = planet;
     const [lon, lat] = off ? geo(a) : geo(slerp(a, b, 0.5));
     this.goal = { lon, lat: lim(lat - v.tilt, -36, 44), p, amb: off ? 1 : 0, r: box.near, low: 0, cx: planet ? W / 2 : CX, sw: 0, gap: st === 'lost' ? 1 : 0, top: box.top, h: up ? v.upH : H, flow: st !== 'on' && st !== 'warn' ? 0 : v.busy ? 1 : 0.35 };

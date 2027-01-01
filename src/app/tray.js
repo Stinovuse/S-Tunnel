@@ -30,9 +30,9 @@ module.exports = function createTray(ctx) {
   }
 
   function updateFull(state) {
-    const healthy = ctx.health.snapshot().ok;
-    const label = state === 'on' && !healthy ? 'Проблема с защитой — см. окно' : (STATE_TEXT[state] || state);
-    tray.setImage(icon(state === 'off' ? 'off' : state === 'on' && healthy ? 'on' : 'warn'));
+    const { ok: healthy, stalled } = ctx.health.snapshot();
+    const label = state === 'on' && !healthy ? 'Проблема с защитой — см. окно' : state === 'on' && stalled ? 'Прокси завис, IP скрыт' : (STATE_TEXT[state] || state);
+    tray.setImage(icon(state === 'off' ? 'off' : state === 'on' && healthy && !stalled ? 'on' : 'warn'));
     tray.setToolTip(`S Tunnel — ${label}`);
     tray.setContextMenu(menu(label, [
       { label: 'Подключить', enabled: state !== 'on' && state !== 'connecting', click: () => ctx.connect() },

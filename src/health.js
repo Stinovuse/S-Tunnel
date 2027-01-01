@@ -36,6 +36,7 @@ class HealthMonitor extends EventEmitter {
     this.pending = false;    // туннель включён, первая проверка ещё идёт
     this.running = false;
     this.timer = null;
+    this.stalled = false;    // прокси завис (src/stall.js): только для показа, на ok и health.json не влияет
     // любое изменение состояния туннеля: не «on» -> сразу «не в порядке»
     this.tunnel.on('state', (st) => {
       if (st.state === 'on' && !this.verified && !this.running) {
@@ -135,7 +136,7 @@ class HealthMonitor extends EventEmitter {
   }
 
   snapshot() {
-    return { ok: this.tunnel.state === 'on' && !this.problems.length && !this.pending, pending: this.pending, problems: this.problems };
+    return { ok: this.tunnel.state === 'on' && !this.problems.length && !this.pending, pending: this.pending, problems: this.problems, stalled: this.stalled };
   }
 }
 

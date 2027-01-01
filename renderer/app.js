@@ -154,7 +154,7 @@
       // заголовок окна
       winMin: () => api.win('min'), winMax: () => api.win('max'), winMini: () => { set({ planet: false }); api.win('mini'); }, winBig: () => api.win('big'), winClose: () => api.win('close'), maxLabel: S.max ? 'Вернуть размер' : 'Развернуть', maxIcon: S.max ? 'M4 4V2h6v6H8M2 4h6v6H2z' : 'M2.5 2.5h7v7h-7z',
       // виджет
-      short: S.sure && mini ? (L.kind === 'square' ? 'Отключу?' : 'Отключить?') : only ? (bypOn ? 'Обход включён' : 'Обход выключен') : S.stopping ? 'Отключаю…' : { off: 'Отключено', connecting: 'Включаю', on: 'Защищено', warn: 'Проблема', stuck: 'Прокси завис', fail: S.left ? 'Закрыто' : 'Нет ответа', lost: 'Нет связи' }[st],
+      short: S.sure && mini ? (L.kind === 'square' ? 'Отключу?' : 'Отключить?') : only ? (bypOn ? 'Обход включён' : 'Обход выключен') : S.stopping ? 'Отключаю…' : { off: 'Отключено', connecting: 'Включаю', on: 'Защищено', warn: 'Проблема', stuck: L.kind === 'square' ? 'Зависло' : 'Прокси завис', fail: S.left ? 'Закрыто' : 'Нет ответа', lost: 'Нет связи' }[st],
       miniPlace: S.sure && mini ? (L.kind === 'square' ? 'Ещё раз' : 'Нажмите ещё раз') : only ? 'IP не скрыт' : st === 'on' ? place.city : conn ? `Шаг ${step + 1} из 3` : st === 'warn' ? 'Откройте окно' : st === 'stuck' ? 'IP скрыт' : off || (bad && !shut) ? 'IP не скрыт' : 'Интернет закрыт',
       miniGuard: S.sure && mini ? 'Сайты увидят ваш IP' : only ? '' : { off: '', connecting: 'Интернет закрыт', on: 'Утечек нет', warn: '', stuck: 'Утечек нет', fail: shut ? 'IP не раскрыт' : '', lost: 'IP не раскрыт' }[st], miniHint: 'Перетащите в удобное место, потяните за край, чтобы изменить размер',
       // планета

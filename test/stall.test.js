@@ -4,6 +4,7 @@
 const assert = require('assert');
 const http = require('http');
 const { EventEmitter } = require('events');
+const session = require('../src/session');
 const { StallWatch, download, URLS } = require('../src/stall');
 const { HealthMonitor } = require('../src/health');
 const { readStatus } = (() => { const m = {}; new Function('m', `${require('fs').readFileSync(require.resolve('../renderer/status.js'), 'utf8')}; m.readStatus = readStatus;`)(m); return m; })();
@@ -38,6 +39,7 @@ async function downloads() {
 }
 
 function make(answers) {
+  session.begin();
   const tunnel = Object.assign(new EventEmitter(), { state: 'on', list: [], flows: async () => tunnel.list, log() {} });
   const x = { t: 0, asked: 0, changes: [], tunnel, answers };
   x.w = new StallWatch({ tunnel, now: () => x.t, probe: async () => { const a = x.answers; x.asked++; return typeof a === 'function' ? a() : Array.isArray(a) ? a[(x.asked - 1) % a.length] : a; } });
@@ -71,6 +73,14 @@ async function watch() {
   x = make('stalled'); await x.run(15, frozen); x.tunnel.state = 'off'; x.tunnel.emit('state', { state: 'off' }); assert.deepStrictEqual(x.changes, [true, false]);
   let free; x = make(() => new Promise((y) => { free = y; })); const p = x.run(15, frozen); while (!free) await new Promise(setImmediate);
   x.tunnel.emit('state', { state: 'connecting' }); let f = free; free = null; f('stalled'); while (!free) await new Promise(setImmediate); free('stalled'); await p; assert.deepStrictEqual(x.changes, []);
+
+  // отключение началось, а состояние ещё «on»: новая загрузка ушла бы уже мимо туннеля
+  x = make('stalled'); await x.run(10, frozen); session.end(); await x.run(60, frozen); assert.strictEqual(x.asked, 0, 'подключения уже нет');
+  // то же, но отключение пришлось на чтение счётчиков: проверка получает уже прерванный сигнал
+  x = make('stalled'); await x.run(10, frozen); const seen = [];
+  x.w.probe = async (url, signal) => { seen.push(signal); return 'unknown'; };
+  x.tunnel.flows = async () => { session.end(); return frozen(); };
+  await x.run(5); assert.ok(seen.every((g) => g && g.aborted), 'загрузка без сигнала отключения');
 }
 
 function shown() {

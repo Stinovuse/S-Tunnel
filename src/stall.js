@@ -91,22 +91,24 @@ class StallWatch extends EventEmitter {
   }
 
   async tick() {
-    if (this.busy || this.tunnel.state !== 'on') return;
+    // Сигнал берём до первого ожидания. При отключении он прерывается раньше, чем состояние станет «off»:
+    // без него загрузка могла бы доработать уже мимо выключенного туннеля
+    const signal = session.current();
+    if (this.busy || this.tunnel.state !== 'on' || !signal) return;
     this.busy = true;
     const epoch = this.epoch;
     try {
       const doubt = this.suspicious(await this.tunnel.flows());
       if (epoch !== this.epoch) return;
       if (!(this.stalled || doubt) || this.now() - this.probedAt < (this.stalled ? RETRY_MS : EVERY_MS)) return;
-      const verdict = await this.verify();
+      const verdict = await this.verify(signal);
       if (epoch !== this.epoch) return;
       this.probedAt = this.now();
       if (verdict !== 'unknown') this.set(verdict === 'stalled');
     } finally { this.busy = false; }
   }
 
-  async verify() {
-    const signal = session.current();
+  async verify(signal) {
     let bad = 0;
     for (const url of URLS) {
       const r = await this.probe(url, signal);
